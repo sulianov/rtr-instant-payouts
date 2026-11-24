@@ -1,0 +1,16 @@
+# Local SQLite database
+data/
+
+# Secrets
+.env
+
+# Company-specific tailoring: kept out of git history (see SCOPE.md §12, Q6)
+targets/
+
+# Python / tooling
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.hypothesis/
+.DS_Store
