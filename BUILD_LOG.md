@@ -15,6 +15,29 @@ How this project was built with AI: what each tool did, where it was right, and 
 
 ---
 
+### 2026-11-24 — Design decisions, ADR-3 and ADR-2 drafts
+
+- **Tool:** Claude Code (desktop and Remote Control)
+- **Built:** all §12 design questions closed in SCOPE.md and CLAUDE.md; `program/03-adrs.md` with rough drafts of ADR-3 and ADR-2 (ADR-1, 4, 5 stubbed); local git repo (no remote) with `targets/` kept out of history. No code yet.
+- **Decisions (one at a time):**
+  - **State machines:** `checked` became `funds_held`. `declined` is a terminal state with no money moved. A new `in_review` state can only be left by an ops action. I chose a real state over deriving it from `paying` plus the attempt status, so no automatic process can touch it.
+  - **Check results:** an append-only `check_result` table with platform, rail and receiver layers, recording pass, warn and fail. The layer records who gave the verdict. Confirmation of payee runs once, before funds are held. Rail choice is made for each attempt.
+  - **ADR-3:** safe without rail dedup. When unsure, route to `in_review`, never auto-release. A worker crash mid-send counts as a timeout. Rejects fall into four classes (account, fraud, rail availability, message); fraud never falls back to EFT and blocks instant payouts. The emulator gets `dedupe_e2e`, `finality_window_s` and a late-settlement fault, and the headline tests run with dedup off.
+  - **ADR-2:** one concept only, an instant-only holdback calculated on read. The account-level reserve is dropped. The formula is a flat % of recent sales (10% of 30 days, as placeholders), chosen over risk tiers because merchants can understand it. Losses beyond the holdback: net against new sales, then an ops collections case, then `write_off` into a remembered debt, then `recovery` if the merchant returns. `recovery_fee` defaults to 0 and is for Legal to decide.
+  - **Repo:** company-neutral, including the PR/FAQ. `targets/` is gitignored.
+- **AI got right:**
+  - Spotted the clash between "holdback" and the ledger's "reserve".
+  - Spotted the fraud-reject trap: falling back to EFT would route around the control.
+  - Spotted the worker-crash-mid-send gap.
+  - Pointed out that committing `targets/` would make the company name permanent in history.
+  - Corrected my belief that a negative balance makes the ledger "off": it's a receivable, and the books still balance.
+- **AI got wrong / I corrected:**
+  - Claude framed the holdback and reserve as two possible cushions. I asked why we'd need two, and the answer was that we don't: standard payouts already have a cushion from the payout delay.
+  - Claude proposed blocking only instant payouts for a merchant with a written-off debt. I extended it to all payouts.
+  - Claude first proposed a plain write-off. I added remembering the debt, so it can be recovered if the merchant comes back.
+- **Open for Nov 25:** repo setup (`uv`, Makefile, pytest + Hypothesis, simulated clock), then start the thin end-to-end path.
+- **Time:** _fill in_
+
 ### 2026-11-23 — Plan review (SCOPE v1.1)
 
 - **Tool:** Claude Code (desktop)

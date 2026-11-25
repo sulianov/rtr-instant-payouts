@@ -52,9 +52,9 @@ The project has two halves that tell one story:
 ### 4.1 Components (MVP)
 
 **1. Merchant ledger**
-- Double-entry and append-only. Balances (pending, available, reserved) are calculated from the entries. They are never stored as the source of truth.
-- Entry types: sale, refund, chargeback, fee, financing remittance, reserve, payout, payout reversal.
-- Amount eligible for instant payout = available − risk holdback. Payouts in flight are already out of `available`, because the ledger holds them in `payouts_in_transit` (§12).
+- Double-entry and append-only. Balances (pending, available) are calculated from the entries. They are never stored as the source of truth.
+- Entry types: sale, refund, chargeback, fee, financing remittance, payout, payout reversal, write-off, recovery.
+- Amount eligible for instant payout = available − risk holdback. The holdback is an instant-only cushion, calculated on read from the entries and never posted; standard payouts are unaffected (ADR-2). Payouts in flight are already out of `available`, because the ledger holds them in `payouts_in_transit` (§12).
 
 **2. Payout orchestrator**
 - `POST /payouts` with an `Idempotency-Key`, for `instant` or `standard`.
@@ -114,6 +114,7 @@ This is where the QA background shows: the headline is the invariant and chaos t
 ### 4.4 Out of scope
 
 - Real money, real bank connections, real RTR access.
+- Account-level reserves (funds held back from all payouts for risky merchants). That's an existing platform tool, separate from the instant holdback.
 - USD payouts. RTR is a domestic rail, so USD stays on the existing rails.
 - Card-push payouts (Visa Direct, Mastercard Send). They appear only as an option in ADR-1.
 - Fraud machine learning. Rules only.
@@ -255,6 +256,7 @@ The note and who to send it to are per target; see `targets/<company>.md`.
      - Out, by ops action only, each with a reason code: `in_review → paid` (bank confirms it landed), `in_review → paying` (confirmed dead, ops opens a new attempt, e.g. EFT), `in_review → released` (confirmed dead, funds back).
      - No ledger entries on entering: money stays in `payouts_in_transit` (only money movements get entries).
      - Invariant test: no automatic transition ever leaves `in_review`.
+   - **Worker crash mid-send (Nov 24):** if the worker crashes after sending a `pacs.008` but before recording the result, the attempt is treated as `timed_out` on restart: status inquiry first, never a blind resend.
 4. ~~Emulator settings to prove it~~ **Decided Nov 24.** Per-scenario settings in `scenarios/*.yaml`:
    - `dedupe_e2e: true|false`. With `false`, a second `pacs.008` with the same end-to-end ID settles again, so a wrong resend becomes a real double payout the test can catch.
    - `finality_window_s: <n>|null`. A payment not settled within *n* seconds never settles; `null` means unknown. The emulator must never settle past its own window.
@@ -268,6 +270,13 @@ The note and who to send it to are per target; see `targets/<company>.md`.
    - **Message / technical** (`admi.002`, our malformed message, never processed): fall back to EFT and raise an engineering alert. Never auto-retry on RTR with the same broken message.
    - Account and fraud rejects never auto-retry on RTR.
 6. ~~Local `git init`~~ **Decided Nov 24: yes, local only, no remote.** One commit per session, message approved by Viacheslav. `.gitignore` covers `data/`, `.env` and `targets/` from the first commit, because history is permanent: adding `targets/` later is one commit, removing it later means rewriting history. `targets/` has no version history, so keep a backup copy outside the repo.
+7. **ADR-2: what the holdback is.** ~~One cushion or two?~~ **Decided Nov 24: one concept, the instant holdback.** Standard payouts already have a hidden cushion: sales not yet paid out on the schedule. Instant payouts remove it, so the holdback puts it back, for instant only. It's calculated on read from the entries (always rebuildable), never posted, and it doesn't change standard payouts. A ledger-posted reserve was rejected because it would shrink every merchant's standard payout, including those who never use instant. The `reserve` entry type and `reserved` balance are dropped from the MVP; account-level reserves move to §4.4 Out of scope. **Formula decided Nov 24: a flat % of recent sales** (option b). Holdback = rate × sales in the last N days, capped at `available`. Starting config: 10% of 30 days (placeholders; the rate is the Risk vs Product knob in the exec update). Chosen over risk tiers because one rule is easy to explain to merchants ("we keep 10% of your last 30 days of sales as a buffer for instant payouts"). The risky tail is handled by the eligibility gates (tenure, chargeback rate), which make a merchant ineligible for instant rather than tiering the rate. Tiers stay a possible Results-phase change if loss data justifies them; the model doesn't change, only the rate becomes per-merchant. **Loss beyond the holdback, decided Nov 24:** the merchant is liable; the platform carries the risk of not collecting. A negative balance is not a ledger error: the entries still balance, and the negative is a receivable (the merchant owes the platform). Recovery order:
+   1. New sales net against the negative automatically.
+   2. After N days negative (config, e.g. 60), an ops collections case opens (sandbox: no real debit).
+   3. If collection fails, ops writes it off: a `write_off` entry moves the negative from the merchant's balance to a per-merchant written-off debt account, and the platform records the credit loss. Merchant status `debt_written_off`, so the debt is remembered.
+   4. If the merchant returns, new sales repay the written-off debt first through `recovery` entries, which shrink the loss. **All payouts (instant and standard) stay blocked until the debt is repaid.**
+   - An optional `recovery_fee` exists as config, default 0. Whether a fee or interest on the debt is allowed is a policy and legal decision (terms of service, Canadian law), not engineering's: Legal to decide.
+   - The dashboard shows the loss rate (write-offs ÷ instant payout volume), the number behind the Risk vs Product holdback trade-off.
 **Dependency to track (risk register, ADR-3)**
 - Confirm RTR's duplicate-detection and finality rules (which ID, what time window) with Payments Canada or the participant bank. Until confirmed, design as if neither exists.
 

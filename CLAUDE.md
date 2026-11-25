@@ -57,8 +57,9 @@ rtr-instant-payouts/
 - Timestamps are UTC, in ISO 8601 format.
 - The ledger is append-only. A correction is a new reversing entry, never an update or a delete.
 - The entries of every ledger transaction sum to zero.
-- Balances (pending, available, reserved) are calculated from entries. Any cached balance must be rebuildable from the entries.
-- Amount eligible for instant payout = available − risk holdback. In-flight payouts are held in the ledger (`available → payouts_in_transit`, posted in the same DB transaction as the eligibility check), so don't subtract them again.
+- Balances (pending, available) are calculated from entries. Any cached balance must be rebuildable from the entries.
+- Amount eligible for instant payout = available − risk holdback. The holdback is instant-only: rate × sales in the last N days (config, starting at 10% and 30 days), capped at `available`, calculated on read from the entries and never posted; it never changes standard payouts. No account-level reserve in the MVP.
+- A negative balance is a receivable, not a ledger error. Recovery: net against new sales → ops collections case after N days → ops-only `write_off` into a per-merchant written-off debt account (status `debt_written_off`) → `recovery` entries if the merchant returns. All payouts are blocked while a written-off debt is unpaid. `recovery_fee` is config, default 0 (a Legal decision, not ours). In-flight payouts are held in the ledger (`available → payouts_in_transit`, posted in the same DB transaction as the eligibility check), so don't subtract them again.
 - Only money movements get ledger entries (hold, pay out, release). Status changes such as `timed_out` don't.
 
 ## Payout rules
@@ -75,7 +76,7 @@ rtr-instant-payouts/
   - `in_review` means "needs a human to decide where the money goes". `paying → in_review` when an attempt is `not_found` and the finality window is unknown or the retry budget is used up. Only an ops action (with a reason code) moves it out: to `paid`, `paying` (new attempt) or `released`. No automatic process may transition out of `in_review`, and entering it posts no ledger entries.
   - "Not found" rule (ADR-3): could still be in flight → wait and inquire again, never resend; past the finality window → attempt is dead; unsure → `in_review`. Never auto-release after a cutoff. The orchestrator must be safe even if the rail does not deduplicate end-to-end IDs.
 - Every check run writes a row to `check_result` (append-only, like the ledger): layer `platform | rail | receiver`, check name, outcome `pass | warn | fail`, reason code, time. Record passes too. Checks run before any attempt (platform checks, confirmation of payee) link to the `payout` only; checks run during an attempt also link to the `rail_attempt`. The layer records who gave the verdict, not when the check ran. Status says where a payout is; check results say why.
-- A timeout is not a failure. RTR payments are irrevocable, so after a timeout, never resend a credit transfer without first sending a status inquiry (`pacs.028`).
+- A timeout is not a failure. RTR payments are irrevocable, so after a timeout, never resend a credit transfer without first sending a status inquiry (`pacs.028`). A worker crash with an unknown send outcome counts as a timeout too (ADR-3).
 - Rejects are proof no money moved. The rail adapter maps reject codes to four classes, and the orchestrator acts by class only:
   - `account`: no fallback; release, tell the merchant, mark the bank account "needs re-verification".
   - `fraud`: no fallback, ever; release, open an ops case, block instant payouts for the merchant until ops clears it (standard payouts continue).
