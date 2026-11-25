@@ -18,7 +18,9 @@ A sandbox of instant merchant payouts over a mock Canadian Real-Time Rail (RTR),
 ## Stack
 
 - Python 3.12 managed with `uv`; FastAPI; SQLite at `data/sandbox.db` (gitignored); `lxml` for XML; `pytest` + `hypothesis`.
-- Background work: an outbox table and a worker process. No Kafka in the MVP.
+- Database access: plain `sqlite3` and hand-written SQL, no ORM, so transaction boundaries stay explicit.
+- Background work: an outbox table and a worker. No Kafka in the MVP. The worker is a deterministic step function, `run_once()`, which processes everything due at `clock.now()`. Tests drive it directly (advance clock → `run_once()` → assert), with no threads or sleeps; the demo calls it in a loop.
+- Time: every component receives a `Clock` (`app/clock.py`). Never call `datetime.now()`, `time.time()` or similar anywhere else; `tests/test_no_wall_clock.py` enforces this. All times are timezone-aware UTC.
 - Dashboard: one HTML page served by FastAPI, with Chart.js.
 - Make targets: `setup`, `test`, `demo`, `scenario NAME=<name>`, `dashboard`, `deploy`.
 
