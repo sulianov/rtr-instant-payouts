@@ -32,7 +32,7 @@ The project has two halves that tell one story:
 - It is cross-org by nature: Payments engineering, Risk, Treasury, Finance, Legal & Compliance, Support, and an outside partner.
 - It has a hard external dependency, because Payments Canada onboards participants in sequence.
 - Its central risk isn't obvious: irrevocable, push-only money meets refunds and chargebacks that show up days later.
-- It builds directly on my earlier work (wire payments and real-time transfer notifications on Kafka).
+- It builds directly on my previous bank payments work (wire payments and real-time transfer notifications on Kafka).
 
 **Honesty line for the README:** Built from public information only. I don't know {company}'s internal roadmap. If something like this already exists inside {company}, the program pack shows how I'd run it.
 
@@ -204,7 +204,7 @@ Outreach waits until the week of Dec 7. By then BFCM (Nov 27–30), the busiest 
 - **0:00–0:30** The merchant problem, and what changed on Nov 9.
 - **0:30–1:30** Demo: an instant payout lands, a reject falls back to EFT, reconciliation catches a stuck payout, and the BFCM run.
 - **1:30–2:30** The program: phases and gates, the irrevocable-payout vs. chargeback risk, and how the holdback handles it.
-- **2:30–3:00** Why me: bank payments integration (wires and real-time transfer notifications on Kafka), QA roots that turned into chaos testing, TPM across four squads.
+- **2:30–3:00** Why me: bank payments integration at my previous employer (wires and real-time transfer notifications on Kafka), QA roots that turned into chaos testing, TPM across four squads.
 
 The Loom is recorded per target company; see `targets/<company>.md`.
 
