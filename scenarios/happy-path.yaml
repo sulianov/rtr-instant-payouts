@@ -1,0 +1,41 @@
+# One instant payout through every component, no faults.
+# Institutions and accounts are fictional. IDs in the 9xx range are not real
+# Canadian institution numbers.
+name: happy-path
+description: Instant payouts to reachable banks; nothing goes wrong.
+
+emulator:
+  dedupe_e2e: false          # headline runs assume the rail does NOT dedupe (ADR-3)
+  finality_window_s: null    # unknown, as for real RTR today
+  seed: 1
+
+  institutions:
+    # Live at launch: 8 participants, none of them large banks.
+    - {id: "901", name: "Launch participant 1"}
+    - {id: "902", name: "Launch participant 2"}
+    - {id: "903", name: "Launch participant 3"}
+    - {id: "904", name: "Launch participant 4"}
+    - {id: "905", name: "Launch participant 5"}
+    - {id: "906", name: "Launch participant 6"}
+    - {id: "907", name: "Launch participant 7"}
+    - {id: "908", name: "Launch participant 8"}
+    # Large banks join later, so coverage grows over time.
+    - {id: "951", name: "Large bank 1", joins_at: "2027-03-01T00:00:00Z"}
+    - {id: "952", name: "Large bank 2", joins_at: "2027-03-01T00:00:00Z"}
+    - {id: "953", name: "Large bank 3", joins_at: "2027-05-01T00:00:00Z"}
+    - {id: "954", name: "Large bank 4", joins_at: "2027-05-01T00:00:00Z"}
+    - {id: "955", name: "Large bank 5", joins_at: "2027-07-01T00:00:00Z"}
+    - {id: "956", name: "Large bank 6", joins_at: "2027-07-01T00:00:00Z"}
+
+  accounts:
+    - {institution_id: "901", number: "1000001", holder_name: "Maple Candle Co"}
+    - {institution_id: "903", number: "1000002", holder_name: "North Shore Bikes Inc"}
+    - {institution_id: "951", number: "2000001", holder_name: "Prairie Tea House"}
+
+  payee_matching:            # how receiving banks compare names (confirmation of payee)
+    close_match_ratio: 0.85
+    ignored_words: [inc, incorporated, ltd, limited, co, company, corp, llc]
+
+  faults:
+    lost_request_rate: 0.0
+    lost_response_rate: 0.0

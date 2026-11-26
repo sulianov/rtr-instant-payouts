@@ -158,10 +158,11 @@ def release_payout(conn, clock: Clock, merchant_id: str, payout_id: str, amount_
 # --- Balances (always calculated from entries) -------------------------------
 
 
-def balance(conn: sqlite3.Connection, merchant_id: str, account: str) -> int:
+def balance(conn: sqlite3.Connection, merchant_id: str | None, account: str) -> int:
+    """merchant_id None = a platform account. `IS` is null-safe; `=` never matches NULL."""
     row = conn.execute(
         "SELECT COALESCE(SUM(amount_cents), 0) FROM ledger_entry"
-        " WHERE merchant_id = ? AND account = ?",
+        " WHERE merchant_id IS ? AND account = ?",
         (merchant_id, account),
     ).fetchone()
     return row[0]
