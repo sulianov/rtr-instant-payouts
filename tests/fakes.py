@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from collections import deque
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from app.rails.base import (
     CreditTransfer,
     PayeeCheck,
     PayeeMatch,
     RejectClass,
+    SettlementLine,
     SubmitOutcome,
     SubmitStatus,
 )
@@ -39,6 +40,7 @@ class FakeRail:
         self.payee = payee
         self.unreachable = unreachable or set()
         self.sent: list[CreditTransfer] = []
+        self.report: list[SettlementLine] = []  # tests write the rail's settlement report
 
     @property
     def finality_window(self) -> timedelta | None:
@@ -49,6 +51,9 @@ class FakeRail:
 
     def confirm_payee(self, institution_id: str, account_number: str, holder_name: str):
         return PayeeCheck(self.payee)
+
+    def settlement_report(self, until: datetime) -> list[SettlementLine]:
+        return [line for line in self.report if line.settled_at <= until]
 
     def submit_credit_transfer(self, transfer: CreditTransfer) -> SubmitOutcome:
         self.sent.append(transfer)

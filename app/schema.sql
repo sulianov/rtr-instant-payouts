@@ -141,6 +141,26 @@ CREATE TABLE IF NOT EXISTS outbox (
 );
 CREATE INDEX IF NOT EXISTS outbox_due ON outbox (done_at, due_at);
 
+-- Reconciliation breaks: anything the three-way match (payout records ↔
+-- ledger ↔ rail settlement report) couldn't line up. A work queue with an
+-- age, not a log: resolved_at is set when it is fixed. Reconciliation never
+-- moves money; a fix that needs money moved is a new ledger entry by ops.
+CREATE TABLE IF NOT EXISTS recon_break (
+    id             INTEGER PRIMARY KEY,
+    kind           TEXT NOT NULL CHECK (kind IN ('missing_at_rail', 'unknown_to_ledger',
+                       'amount_mismatch', 'duplicate', 'stuck')),
+    rail           TEXT NOT NULL,
+    end_to_end_id  TEXT,
+    payout_id      TEXT REFERENCES payout (id),
+    detail         TEXT,
+    detected_at    TEXT NOT NULL,
+    resolved_at    TEXT
+);
+-- Re-running reconciliation must not open the same break twice.
+CREATE UNIQUE INDEX IF NOT EXISTS one_open_break ON recon_break
+    (kind, rail, COALESCE(end_to_end_id, ''), COALESCE(payout_id, ''))
+    WHERE resolved_at IS NULL;
+
 CREATE TRIGGER IF NOT EXISTS state_event_no_update BEFORE UPDATE ON state_event
 BEGIN SELECT RAISE(ABORT, 'state_event is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS state_event_no_delete BEFORE DELETE ON state_event

@@ -80,6 +80,10 @@ class Exchange:
             return "no_match", INVALID_ACCOUNT
         return self._names(account.holder_name, holder_name), None
 
+    def settlement_report(self, until: datetime) -> list[Settlement]:
+        """The exchange's record of money moved, up to `until`."""
+        return [s for s in self.settlements if s.settled_at <= until]
+
     # --- Messages -----------------------------------------------------------
 
     def handle(self, xml: bytes) -> bytes | None:

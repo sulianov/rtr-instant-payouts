@@ -12,7 +12,7 @@ dependency is closed.
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from app.clock import Clock
 from app.rails.base import (
@@ -20,6 +20,7 @@ from app.rails.base import (
     PayeeCheck,
     PayeeMatch,
     RejectClass,
+    SettlementLine,
     SubmitOutcome,
     SubmitStatus,
 )
@@ -67,6 +68,12 @@ class RtrEmulatorAdapter:
     def confirm_payee(self, institution_id: str, account_number: str, holder_name: str):
         result, reason = self._exchange.confirm_payee(institution_id, account_number, holder_name)
         return PayeeCheck(PayeeMatch(result), reason)
+
+    def settlement_report(self, until: datetime) -> list[SettlementLine]:
+        return [
+            SettlementLine(s.end_to_end_id, s.amount_cents, s.settled_at)
+            for s in self._exchange.settlement_report(until)
+        ]
 
     def submit_credit_transfer(self, transfer: CreditTransfer) -> SubmitOutcome:
         request = iso.CreditTransferMsg(

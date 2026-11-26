@@ -9,7 +9,7 @@ orchestrator decides by class, never by raw codes.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Protocol
 
@@ -56,6 +56,15 @@ class PayeeCheck:
     reason_code: str | None = None
 
 
+@dataclass(frozen=True)
+class SettlementLine:
+    """One payment the rail says it settled: the rail's side of reconciliation."""
+
+    end_to_end_id: str
+    amount_cents: int
+    settled_at: datetime
+
+
 class RailAdapter(Protocol):
     name: str  # "rtr" or "eft"
 
@@ -71,3 +80,7 @@ class RailAdapter(Protocol):
     ) -> PayeeCheck: ...
 
     def submit_credit_transfer(self, transfer: CreditTransfer) -> SubmitOutcome: ...
+
+    def settlement_report(self, until: datetime) -> list[SettlementLine]:
+        """Every payment the rail settled up to `until`, duplicates included."""
+        ...
