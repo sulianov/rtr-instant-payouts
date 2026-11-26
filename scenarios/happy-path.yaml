@@ -39,6 +39,9 @@ emulator:
   faults:
     lost_request_rate: 0.0
     lost_response_rate: 0.0
+    lost_inquiry_response_rate: 0.0
+    late_settlement_rate: 0.0
+    late_settlement_delay_s: 0
 
 # Platform side: merchants, their payout bank accounts and recent sales.
 # The emulator's `accounts` above are the receiving banks' side of the same

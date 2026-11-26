@@ -1,4 +1,5 @@
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -7,7 +8,13 @@ from app.config import HoldbackConfig
 from app.db import transaction
 from app.ledger import ledger
 from app.payouts import service
-from app.rails.base import CreditTransfer, PayeeMatch, RejectClass, SubmitStatus
+from app.rails.base import (
+    CreditTransfer,
+    InquiryStatus,
+    PayeeMatch,
+    RejectClass,
+    SubmitStatus,
+)
 from app.rails.rtr_emulator import iso20022 as iso
 from app.rails.rtr_emulator.adapter import RtrEmulatorAdapter, classify
 from app.rails.rtr_emulator.config import (
@@ -210,7 +217,7 @@ def test_faults_are_repeatable_for_a_seed(clock):
     assert {SubmitStatus.ACCEPTED, SubmitStatus.TIMEOUT} <= set(run())
 
 
-# --- Status inquiry (pacs.028); the orchestrator side comes next -------------
+# --- Status inquiry (pacs.028) at the exchange --------------------------------
 
 
 def inquire(exchange, clock, e2e):
@@ -229,6 +236,60 @@ def test_inquiry_after_a_lost_request_says_not_found(clock):
     rtr.submit_credit_transfer(transfer())
     answer = inquire(exchange, clock, "e2e-1")
     assert isinstance(answer, iso.MessageRejectMsg) and answer.reason_code == iso.NOT_FOUND
+
+
+def test_adapter_maps_inquiry_answers(clock):
+    exchange, rtr = build(clock)
+    rtr.submit_credit_transfer(transfer("e-ok"))
+    rtr.submit_credit_transfer(transfer("e-closed", account="1000002", name="Closed Shop Ltd"))
+    assert rtr.status_inquiry("e-ok").status is InquiryStatus.ACCEPTED
+    rejected = rtr.status_inquiry("e-closed")
+    assert (rejected.status, rejected.reject_class, rejected.reason_code) == (
+        InquiryStatus.REJECTED, RejectClass.ACCOUNT, "AC04",
+    )  # fmt: skip
+    missing = rtr.status_inquiry("e-never-sent")
+    assert missing.status is InquiryStatus.NOT_FOUND  # never read as a reject
+    assert len(exchange.settlements) == 1  # inquiries never move money
+
+
+def test_lost_inquiry_answer_is_no_answer(clock):
+    _, rtr = build(clock, replace(CONFIG, faults=Faults(lost_inquiry_response_rate=1.0)))
+    rtr.submit_credit_transfer(transfer())
+    assert rtr.status_inquiry("e2e-1").status is InquiryStatus.NO_ANSWER
+
+
+def test_late_settlement_is_not_found_then_settles_inside_the_window(clock):
+    config = replace(
+        CONFIG,
+        finality_window_s=120,
+        faults=Faults(late_settlement_rate=1.0, late_settlement_delay_s=90),
+    )
+    exchange, rtr = build(clock, config)
+    arrived = clock.now()
+    assert rtr.submit_credit_transfer(transfer()).status is SubmitStatus.TIMEOUT
+    clock.advance(seconds=30)
+    assert rtr.status_inquiry("e2e-1").status is InquiryStatus.NOT_FOUND
+    assert exchange.settlement_report(clock.now()) == []
+    clock.advance(seconds=70)  # 100 s after it arrived
+    assert rtr.status_inquiry("e2e-1").status is InquiryStatus.ACCEPTED
+    [settled] = exchange.settlements
+    assert settled.settled_at == arrived + timedelta(seconds=90)  # at its due time
+
+
+def test_late_settlement_shows_up_in_the_settlement_report_without_an_inquiry(clock):
+    config = replace(CONFIG, faults=Faults(late_settlement_rate=1.0, late_settlement_delay_s=10))
+    exchange, rtr = build(clock, config)
+    rtr.submit_credit_transfer(transfer())
+    clock.advance(seconds=10)
+    assert [line.end_to_end_id for line in rtr.settlement_report(clock.now())] == ["e2e-1"]
+
+
+def test_late_settlement_must_fit_inside_the_finality_window():
+    with pytest.raises(ValueError, match="shorter than finality_window_s"):
+        EmulatorConfig(
+            finality_window_s=60,
+            faults=Faults(late_settlement_rate=0.1, late_settlement_delay_s=60),
+        )
 
 
 # --- Through the orchestrator: one instant payout on the emulated rail -------
@@ -295,15 +356,20 @@ def test_closed_account_releases_the_funds(conn, clock, merchant):
     assert ledger.balances(conn, "m1")["available"] == 10_000
 
 
-def test_lost_response_leaves_the_payout_held_not_resent(conn, clock, merchant):
+def test_lost_response_is_found_by_inquiry_not_resent(conn, clock, merchant):
     exchange, rtr = build(clock, replace(CONFIG, faults=Faults(lost_response_rate=1.0)))
     rails = {"rtr": rtr}
     body = request(conn, clock, rails)
     service.run_once(conn, clock, rails)
-    clock.advance(minutes=5)
-    service.run_once(conn, clock, rails)
-    # Money moved at the exchange; the platform keeps it held and never resends.
-    assert len(exchange.settlements) == 1
-    assert len(exchange.received) == 1
+    # Money moved at the exchange, but we saw no answer: still held.
     assert service.get_payout(conn, body["id"])["status"] == "paying"
     assert ledger.balance(conn, "m1", "payouts_in_transit") == 5_000
+
+    clock.advance(seconds=30)  # the first inquiry is due
+    service.run_once(conn, clock, rails)
+    assert service.get_payout(conn, body["id"])["status"] == "paid"
+    assert ledger.balance(conn, None, "rtr_settlement") == 5_000
+    # One payment and one inquiry reached the exchange; nothing was resent.
+    kinds = [b"pacs.008" in xml for xml in exchange.received]
+    assert kinds == [True, False]
+    assert len(exchange.settlements) == 1

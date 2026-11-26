@@ -1,4 +1,4 @@
-"""A scriptable stand-in for a rail, used until the RTR emulator exists."""
+"""A scriptable stand-in for a rail: tests decide every answer."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ from datetime import datetime, timedelta
 
 from app.rails.base import (
     CreditTransfer,
+    InquiryOutcome,
+    InquiryStatus,
     PayeeCheck,
     PayeeMatch,
     RejectClass,
@@ -17,6 +19,9 @@ from app.rails.base import (
 
 ACCEPT = SubmitOutcome(SubmitStatus.ACCEPTED)
 TIMEOUT = SubmitOutcome(SubmitStatus.TIMEOUT)
+FOUND_ACCEPTED = InquiryOutcome(InquiryStatus.ACCEPTED)
+NOT_FOUND = InquiryOutcome(InquiryStatus.NOT_FOUND, reason_code="NOTF")
+NO_ANSWER = InquiryOutcome(InquiryStatus.NO_ANSWER)
 
 
 def reject(reject_class: RejectClass, code: str) -> SubmitOutcome:
@@ -34,17 +39,21 @@ class FakeRail:
         outcomes: list[SubmitOutcome | Exception] | None = None,
         payee: PayeeMatch = PayeeMatch.MATCH,
         unreachable: set[str] | None = None,
+        finality_window: timedelta | None = None,
     ) -> None:
         self.name = name
         self.outcomes = deque(outcomes or [])
         self.payee = payee
         self.unreachable = unreachable or set()
+        self.inquiry_answers: deque[InquiryOutcome] = deque()  # default: not found
+        self.inquiries: list[str] = []  # end-to-end IDs asked about
+        self.window = finality_window  # tests may change it
         self.sent: list[CreditTransfer] = []
         self.report: list[SettlementLine] = []  # tests write the rail's settlement report
 
     @property
     def finality_window(self) -> timedelta | None:
-        return None
+        return self.window
 
     def is_reachable(self, institution_id: str) -> bool:
         return institution_id not in self.unreachable
@@ -61,3 +70,7 @@ class FakeRail:
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
+
+    def status_inquiry(self, end_to_end_id: str) -> InquiryOutcome:
+        self.inquiries.append(end_to_end_id)
+        return self.inquiry_answers.popleft() if self.inquiry_answers else NOT_FOUND

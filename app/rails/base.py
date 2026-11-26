@@ -34,6 +34,15 @@ class PayeeMatch(StrEnum):
     UNAVAILABLE = "unavailable"
 
 
+class InquiryStatus(StrEnum):
+    """What a status inquiry (pacs.028) learned about an earlier payment."""
+
+    ACCEPTED = "accepted"  # it settled
+    REJECTED = "rejected"  # it was refused: no money moved
+    NOT_FOUND = "not_found"  # the rail has no record of it (yet)
+    NO_ANSWER = "no_answer"  # nothing useful came back: we still don't know
+
+
 @dataclass(frozen=True)
 class CreditTransfer:
     end_to_end_id: str
@@ -46,6 +55,13 @@ class CreditTransfer:
 @dataclass(frozen=True)
 class SubmitOutcome:
     status: SubmitStatus
+    reject_class: RejectClass | None = None
+    reason_code: str | None = None
+
+
+@dataclass(frozen=True)
+class InquiryOutcome:
+    status: InquiryStatus
     reject_class: RejectClass | None = None
     reason_code: str | None = None
 
@@ -80,6 +96,11 @@ class RailAdapter(Protocol):
     ) -> PayeeCheck: ...
 
     def submit_credit_transfer(self, transfer: CreditTransfer) -> SubmitOutcome: ...
+
+    def status_inquiry(self, end_to_end_id: str) -> InquiryOutcome:
+        """Ask what happened to an earlier payment. Read-only: safe to repeat,
+        never moves money."""
+        ...
 
     def settlement_report(self, until: datetime) -> list[SettlementLine]:
         """Every payment the rail settled up to `until`, duplicates included."""

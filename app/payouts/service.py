@@ -14,9 +14,17 @@ Worker (`run_once`), deterministic, driven by the clock:
      crashed mid-send) become `timed_out`: never resent blind (ADR-3).
   1. For each due outbox item: create the rail attempt and move the payout to
      `paying`, commit, THEN call the rail, then record the outcome.
+  2. For each timed-out attempt whose inquiry is due: ask the rail
+     (`status_inquiry`, a pacs.028) and act on the answer (ADR-3):
+       accepted                      → `paid`
+       rejected                      → release (no money moved)
+       not found, past the window    → the attempt is dead: release
+       anything else                 → still unsure: ask again later; once
+                                       the budget is spent → `in_review`
+     The payment itself is never resent.
 
-Thin path: a timeout stops at `timed_out` (status inquiry comes next), and
-every reject releases the funds (EFT fallback and the fraud block come next).
+Still to come: EFT fallback and the fraud block (every reject and every dead
+attempt releases for now).
 """
 
 from __future__ import annotations
@@ -26,15 +34,17 @@ import json
 import sqlite3
 import uuid
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from app.clock import Clock, to_iso
-from app.config import HoldbackConfig
+from app.config import HoldbackConfig, InquiryConfig
 from app.db import transaction
 from app.ledger import ledger
 from app.payouts import states
 from app.rails.base import (
     CreditTransfer,
+    InquiryOutcome,
+    InquiryStatus,
     PayeeCheck,
     PayeeMatch,
     RailAdapter,
@@ -184,20 +194,35 @@ def _run_checks(conn, clock, payout_id, merchant_id, amount_cents, payee, holdba
 # --- Worker ------------------------------------------------------------------
 
 
-def run_once(conn: sqlite3.Connection, clock: Clock, rails: dict[str, RailAdapter]) -> int:
+def run_once(
+    conn: sqlite3.Connection,
+    clock: Clock,
+    rails: dict[str, RailAdapter],
+    inquiry: InquiryConfig | None = None,
+) -> int:
     """Process everything due at clock.now(). Returns the number of items handled."""
-    handled = _expire_stuck_submissions(conn, clock)
+    inquiry = inquiry or InquiryConfig()
+    handled = _expire_stuck_submissions(conn, clock, inquiry)
+    now = to_iso(clock.now())
     due = conn.execute(
         "SELECT id, payout_id FROM outbox WHERE done_at IS NULL AND due_at <= ? ORDER BY id",
-        (to_iso(clock.now()),),
+        (now,),
     ).fetchall()
     for item in due:
-        _send_payout(conn, clock, rails, item["id"], item["payout_id"])
+        _send_payout(conn, clock, rails, item["id"], item["payout_id"], inquiry)
+        handled += 1
+    to_ask = conn.execute(
+        "SELECT id FROM rail_attempt WHERE status IN ('timed_out', 'inquiry')"
+        " AND next_inquiry_at <= ? ORDER BY next_inquiry_at, id",
+        (now,),
+    ).fetchall()
+    for row in to_ask:
+        _inquire(conn, clock, rails, row["id"], inquiry)
         handled += 1
     return handled
 
 
-def _send_payout(conn, clock, rails, outbox_id: int, payout_id: str) -> None:
+def _send_payout(conn, clock, rails, outbox_id: int, payout_id: str, inquiry) -> None:
     # Step 1: record the attempt and commit BEFORE calling the rail. If the
     # worker dies after this, the attempt is visible as `submitted` and gets
     # expired to `timed_out`; it is never silently resent.
@@ -238,10 +263,12 @@ def _send_payout(conn, clock, rails, outbox_id: int, payout_id: str) -> None:
 
     # Step 3: record what the rail said.
     with transaction(conn):
-        _apply_outcome(conn, clock, payout, attempt_id, rail, outcome)
+        _apply_outcome(conn, clock, payout, attempt_id, rail, outcome, inquiry)
 
 
-def _apply_outcome(conn, clock, payout, attempt_id: str, rail: str, outcome: SubmitOutcome) -> None:
+def _apply_outcome(
+    conn, clock, payout, attempt_id: str, rail: str, outcome: SubmitOutcome, inquiry
+) -> None:
     payout_id = payout["id"]
     if outcome.status is SubmitStatus.ACCEPTED:
         states.transition(conn, clock, "rail_attempt", attempt_id, "submitted", "accepted")
@@ -272,26 +299,138 @@ def _apply_outcome(conn, clock, payout, attempt_id: str, rail: str, outcome: Sub
         _release(conn, clock, payout, reason=f"rejected:{outcome.reject_class}")
     else:
         # Timeout: not a failure. The payout stays `paying`; never resend blind.
-        states.transition(conn, clock, "rail_attempt", attempt_id, "submitted", "timed_out")
+        _mark_timed_out(conn, clock, attempt_id, inquiry, reason=None)
 
 
-def _expire_stuck_submissions(conn, clock) -> int:
+def _mark_timed_out(conn, clock, attempt_id: str, inquiry: InquiryConfig, reason) -> None:
+    states.transition(
+        conn, clock, "rail_attempt", attempt_id, "submitted", "timed_out", reason=reason
+    )
+    now = clock.now()
+    conn.execute(
+        "UPDATE rail_attempt SET timed_out_at = ?, next_inquiry_at = ? WHERE id = ?",
+        (to_iso(now), to_iso(now + inquiry.first_after), attempt_id),
+    )
+
+
+def _expire_stuck_submissions(conn, clock, inquiry: InquiryConfig) -> int:
     cutoff = to_iso(clock.now() - SUBMIT_TIMEOUT)
     stuck = conn.execute(
         "SELECT id FROM rail_attempt WHERE status = 'submitted' AND updated_at <= ?", (cutoff,)
     ).fetchall()
     for row in stuck:
         with transaction(conn):
-            states.transition(
-                conn,
-                clock,
-                "rail_attempt",
-                row["id"],
-                "submitted",
-                "timed_out",
-                reason="no_outcome_recorded",
-            )
+            _mark_timed_out(conn, clock, row["id"], inquiry, reason="no_outcome_recorded")
     return len(stuck)
+
+
+# --- Status inquiry (ADR-3) ----------------------------------------------------
+
+
+def _inquire(conn, clock, rails, attempt_id: str, inquiry: InquiryConfig) -> None:
+    # Step 1: mark the inquiry as started and book the next one, then commit.
+    # An inquiry is read-only at the rail, so if the worker dies after this,
+    # the next one simply runs on schedule.
+    with transaction(conn):
+        attempt = conn.execute("SELECT * FROM rail_attempt WHERE id = ?", (attempt_id,)).fetchone()
+        now = clock.now()
+        due = attempt["next_inquiry_at"] is not None and attempt["next_inquiry_at"] <= to_iso(now)
+        if attempt["status"] not in ("timed_out", "inquiry") or not due:
+            return  # someone else got here first
+        if attempt["status"] == "timed_out":
+            states.transition(conn, clock, "rail_attempt", attempt_id, "timed_out", "inquiry")
+        conn.execute(
+            "UPDATE rail_attempt SET next_inquiry_at = ? WHERE id = ?",
+            (to_iso(_next_inquiry_at(attempt, rails, now, inquiry)), attempt_id),
+        )
+
+    # Step 2: the network call, outside any database transaction.
+    outcome = rails[attempt["rail"]].status_inquiry(attempt["end_to_end_id"])
+
+    # Step 3: act on the answer.
+    with transaction(conn):
+        _apply_inquiry(conn, clock, rails, attempt_id, outcome, inquiry)
+
+
+def _window_closes_at(attempt, rails):
+    """When the attempt can no longer settle, or None if the window is unknown."""
+    window = rails[attempt["rail"]].finality_window
+    if window is None:
+        return None
+    return datetime.fromisoformat(attempt["timed_out_at"]) + window
+
+
+def _next_inquiry_at(attempt, rails, now, inquiry: InquiryConfig):
+    """Next inquiry on the regular schedule, but never later than the moment
+    the finality window closes: that is when a "not found" becomes proof."""
+    closes_at = _window_closes_at(attempt, rails)
+    regular = now + inquiry.every
+    if closes_at is not None and now < closes_at:
+        return min(regular, closes_at)
+    return regular
+
+
+def _apply_inquiry(conn, clock, rails, attempt_id: str, outcome: InquiryOutcome, inquiry) -> None:
+    attempt = conn.execute("SELECT * FROM rail_attempt WHERE id = ?", (attempt_id,)).fetchone()
+    if attempt["status"] != "inquiry":
+        return  # already decided by another inquiry
+    payout = conn.execute("SELECT * FROM payout WHERE id = ?", (attempt["payout_id"],)).fetchone()
+    payout_id, rail = payout["id"], attempt["rail"]
+    closes_at = _window_closes_at(attempt, rails)
+    past_window = closes_at is not None and clock.now() >= closes_at
+
+    if outcome.status is InquiryStatus.ACCEPTED:
+        _record_check(conn, clock, payout_id, attempt_id, "rail", "status_inquiry", "pass", None)
+        states.transition(conn, clock, "rail_attempt", attempt_id, "inquiry", "accepted")
+        ledger.mark_payout_paid(
+            conn, clock, payout["merchant_id"], payout_id, payout["amount_cents"], rail=rail
+        )
+        states.transition(conn, clock, "payout", payout_id, "paying", "paid")
+        return
+
+    if outcome.status is InquiryStatus.REJECTED:
+        _record_check(
+            conn, clock, payout_id, attempt_id, "rail", "status_inquiry", "fail",
+            outcome.reason_code,
+        )  # fmt: skip
+        conn.execute(
+            "UPDATE rail_attempt SET reject_class = ?, reason_code = ? WHERE id = ?",
+            (outcome.reject_class, outcome.reason_code, attempt_id),
+        )
+        states.transition(
+            conn, clock, "rail_attempt", attempt_id, "inquiry", "rejected",
+            reason=outcome.reason_code,
+        )  # fmt: skip
+        _release(conn, clock, payout, reason=f"rejected:{outcome.reject_class}")
+        return
+
+    reason = outcome.reason_code or outcome.status.value
+    _record_check(conn, clock, payout_id, attempt_id, "rail", "status_inquiry", "warn", reason)
+
+    if outcome.status is InquiryStatus.NOT_FOUND and past_window:
+        # Not found after the window closed: it never settled and never will.
+        states.transition(
+            conn, clock, "rail_attempt", attempt_id, "inquiry", "not_found",
+            reason="not_found_past_finality_window",
+        )  # fmt: skip
+        _release(conn, clock, payout, reason="attempt_dead")
+        return
+
+    # Still unsure. Before a known window closes, "not found" is expected and
+    # the window will end the wait, so it doesn't count against the budget.
+    counts = closes_at is None or past_window
+    spent = attempt["inquiries_counted"] + (1 if counts else 0)
+    conn.execute("UPDATE rail_attempt SET inquiries_counted = ? WHERE id = ?", (spent, attempt_id))
+    if spent >= inquiry.budget:
+        # Nobody can prove where the money is: a human decides (ADR-3). No
+        # automatic process moves it out of in_review, and no ledger entry.
+        states.transition(
+            conn, clock, "rail_attempt", attempt_id, "inquiry", "not_found",
+            reason="inquiry_budget_spent",
+        )  # fmt: skip
+        states.transition(
+            conn, clock, "payout", payout_id, "paying", "in_review", reason="outcome_unknown"
+        )
 
 
 def _release(conn, clock, payout, *, reason: str) -> None:

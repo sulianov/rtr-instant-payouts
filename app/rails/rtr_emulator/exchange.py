@@ -13,10 +13,11 @@ What it models:
     exchange's own record of money moved (reconciliation and the invariant
     tests compare against it)
   - dedup by end-to-end ID, switchable (`dedupe_e2e`)
-  - faults from config: lost requests and lost responses
+  - faults from config: lost requests, lost answers, and late settlement
+    (the payment is stuck inside the network, inquiries say "not found",
+    then it settles, always inside the finality window)
 
-Not yet: late settlement after a "not found", acknowledgement delays and
-duplicates, outages.
+Not yet: acknowledgement delays and duplicates, outages.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ import difflib
 import random
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from app.clock import Clock
 from app.rails.rtr_emulator import iso20022 as iso
@@ -57,6 +58,8 @@ class Exchange:
         self._institutions = {i.id: i for i in config.institutions}
         self._accounts = {(a.institution_id, a.number): a for a in config.accounts}
         self._answers: dict[str, iso.StatusReportMsg] = {}  # last answer per end-to-end ID
+        # Late settlement: payments stuck inside the network, (due time, message).
+        self._stuck: list[tuple[datetime, iso.CreditTransferMsg]] = []
         self._sequence = 0
         self.settlements: list[Settlement] = []
         self.received: list[bytes] = []  # every message that arrived, for tests
@@ -82,34 +85,55 @@ class Exchange:
 
     def settlement_report(self, until: datetime) -> list[Settlement]:
         """The exchange's record of money moved, up to `until`."""
+        self._settle_stuck()
         return [s for s in self.settlements if s.settled_at <= until]
+
+    def _settle_stuck(self) -> None:
+        """Stuck payments whose time has come settle now, at their due time."""
+        now = self._clock.now()
+        due = [item for item in self._stuck if item[0] <= now]
+        self._stuck = [item for item in self._stuck if item[0] > now]
+        for settle_at, message in due:
+            self._credit_transfer(message, at=settle_at)
 
     # --- Messages -----------------------------------------------------------
 
     def handle(self, xml: bytes) -> bytes | None:
         """One request, one answer. None means no answer came back (a timeout)."""
         self.received.append(xml)
+        self._settle_stuck()
         try:
             message = iso.parse(xml)
         except iso.MessageError as error:
             return self._reject_message("UNKNOWN", error.reason_code, error.description)
 
         if isinstance(message, iso.CreditTransferMsg):
-            if self._roll(self.config.faults.lost_request_rate):
+            faults = self.config.faults
+            if self._roll(faults.lost_request_rate):
                 return None  # never arrived: nothing settles
+            if self._roll(faults.late_settlement_rate):
+                due = self._clock.now() + timedelta(seconds=faults.late_settlement_delay_s)
+                self._stuck.append((due, message))
+                return None  # arrived, stuck inside the network: settles later
             answer = self._credit_transfer(message)
             if answer.status == iso.ACSC and self._roll(self.config.faults.lost_response_rate):
                 return None  # settled, but the answer was lost
             return iso.build(answer)
         if isinstance(message, iso.StatusRequestMsg):
-            return self._status_request(message)
+            reply = self._status_request(message)
+            if self._roll(self.config.faults.lost_inquiry_response_rate):
+                return None  # the answer to the inquiry was lost
+            return reply
         return self._reject_message(
             message.msg_id if hasattr(message, "msg_id") else "UNKNOWN",
             "FF01",
             "the exchange accepts only pacs.008 and pacs.028",
         )
 
-    def _credit_transfer(self, message: iso.CreditTransferMsg) -> iso.StatusReportMsg:
+    def _credit_transfer(
+        self, message: iso.CreditTransferMsg, at: datetime | None = None
+    ) -> iso.StatusReportMsg:
+        at = at or self._clock.now()
         e2e = message.end_to_end_id
         if self.config.dedupe_e2e and e2e in self._answers:
             return self._answers[e2e]  # same answer, nothing settles twice
@@ -122,12 +146,12 @@ class Exchange:
                     amount_cents=message.amount_cents,
                     institution_id=message.creditor_institution_id,
                     account_number=message.creditor_account,
-                    settled_at=self._clock.now(),
+                    settled_at=at,
                 )
             )
         answer = iso.StatusReportMsg(
             msg_id=self._next_id("RPT"),
-            created_at=self._clock.now(),
+            created_at=at,
             original_msg_id=message.msg_id,
             original_end_to_end_id=e2e,
             status=iso.RJCT if reason else iso.ACSC,

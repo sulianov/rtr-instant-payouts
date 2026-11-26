@@ -1,9 +1,11 @@
-"""The headline invariants, first version.
+"""The headline invariants.
 
 Hypothesis generates random runs: payouts of random sizes to banks in random
-states, replayed requests (same Idempotency-Key), lost requests and lost
-answers at the rail, and random gaps of time, with rail dedup OFF and the
-finality window both known and unknown. After every run:
+states, replayed requests (same Idempotency-Key), lost requests, lost answers
+to payments and to status inquiries, late settlement (stuck in the network,
+"not found", then settles inside the window), and random gaps of time, with
+rail dedup OFF and the finality window both known and unknown. Then the clock
+runs on until every inquiry has played out. After every run:
 
   1. Zero double payouts: no payout settled at the rail more than once.
   2. Money leaves only for `paid`/`reconciled` payouts, exactly once;
@@ -11,17 +13,21 @@ finality window both known and unknown. After every run:
   3. The ledger balances: every transaction sums to zero.
   4. Conservation: for each merchant, sales = available + in transit + paid out.
   5. Idempotency: one payout per key, however often the key was replayed.
-  6. The ledger and the rail agree on how much left.
+  6. The ledger and the rail agree on how much left, apart from payouts
+     still in doubt (`in_review`).
+  7. No payment was ever sent twice: one pacs.008 per end-to-end ID.
+  8. Nothing is left hanging: every payout ends decided (`paid`,
+     `reconciled`, `released`, `declined`) or with a human (`in_review`).
 
-Grows at the weekend: status inquiries, EFT fallback, worker crashes,
-duplicate acknowledgements, 10,000 runs.
+Grows at the weekend: EFT fallback, worker crashes, duplicate
+acknowledgements, 10,000 runs.
 """
 
 from __future__ import annotations
 
 from collections import Counter
 
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
 from app import db
@@ -29,6 +35,7 @@ from app.clock import SimClock
 from app.config import HoldbackConfig
 from app.ledger import ledger
 from app.payouts import service
+from app.rails.rtr_emulator import iso20022 as iso
 from app.rails.rtr_emulator.adapter import RtrEmulatorAdapter
 from app.rails.rtr_emulator.config import Account, EmulatorConfig, Faults, Institution
 from app.rails.rtr_emulator.exchange import Exchange
@@ -50,7 +57,8 @@ ACCOUNTS = (
 
 payout_request = st.fixed_dictionaries(
     {
-        "merchant": st.sampled_from(sorted(MERCHANTS)),
+        # Weighted towards the one bank account where money can actually move.
+        "merchant": st.sampled_from(["m_open", "m_open", "m_open", *sorted(MERCHANTS)]),
         "amount_cents": st.integers(min_value=1, max_value=60_000),
         "replays": st.integers(min_value=0, max_value=2),  # same key sent again
         "wait_s": st.integers(min_value=0, max_value=7_200),  # time before the next step
@@ -63,22 +71,52 @@ run = st.fixed_dictionaries(
         "sales_cents": st.integers(min_value=0, max_value=200_000),
         "lost_request_rate": st.sampled_from([0.0, 0.2, 0.5]),
         "lost_response_rate": st.sampled_from([0.0, 0.2, 0.5]),
+        "lost_inquiry_response_rate": st.sampled_from([0.0, 0.3]),
+        "late_settlement_rate": st.sampled_from([0.0, 0.3, 0.8]),
+        # Delay as a share of the window: the exchange never settles past it.
+        "late_delay_share": st.sampled_from([0.0, 0.5, 0.99]),
         "finality_window_s": st.sampled_from([None, 60, 3_600]),
         "seed": st.integers(min_value=0, max_value=2**16),
     }
 )
 
 
+def _late_settlement(window_s):
+    """Always-run case: a payment stuck in the network, "not found" at the
+    first inquiries, then settling inside the window. Releasing on that
+    "not found" would pay out money we had already given back."""
+    return {
+        "requests": [{"merchant": "m_open", "amount_cents": 1_000, "replays": 0, "wait_s": 0}],
+        "sales_cents": 100_000,
+        "lost_request_rate": 0.0,
+        "lost_response_rate": 0.0,
+        "lost_inquiry_response_rate": 0.0,
+        "late_settlement_rate": 1.0,
+        "late_delay_share": 0.5,
+        "finality_window_s": window_s,
+        "seed": 1,
+    }
+
+
 @settings(max_examples=200, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@example(_late_settlement(3_600))
+@example(_late_settlement(None))
 @given(run)
 def test_no_double_payouts_and_the_books_balance(scenario):
     clock = SimClock(SIM_START)
+    window_s = scenario["finality_window_s"]
     config = EmulatorConfig(
         dedupe_e2e=False,  # the headline: never rely on the rail to dedupe (ADR-3)
         finality_window_s=scenario["finality_window_s"],
         institutions=(Institution("901", "Participant 1"),),
         accounts=ACCOUNTS,
-        faults=Faults(scenario["lost_request_rate"], scenario["lost_response_rate"]),
+        faults=Faults(
+            lost_request_rate=scenario["lost_request_rate"],
+            lost_response_rate=scenario["lost_response_rate"],
+            lost_inquiry_response_rate=scenario["lost_inquiry_response_rate"],
+            late_settlement_rate=scenario["late_settlement_rate"],
+            late_settlement_delay_s=int(scenario["late_delay_share"] * (window_s or 3_600)),
+        ),
         seed=scenario["seed"],
     )
     exchange = Exchange(config, clock)
@@ -119,6 +157,13 @@ def test_no_double_payouts_and_the_books_balance(scenario):
         clock.advance(seconds=item["wait_s"])
         service.run_once(conn, clock, rails)
         reconcile(conn, clock, rails)
+
+    # Let every open question play out: 80 minutes covers the longest window
+    # (1 hour) plus a full inquiry budget after it.
+    for _ in range(40):
+        clock.advance(minutes=2)
+        service.run_once(conn, clock, rails)
+    reconcile(conn, clock, rails)
 
     _assert_invariants(conn, exchange, keys_sent, scenario["sales_cents"])
     conn.close()
@@ -165,6 +210,18 @@ def _assert_invariants(conn, exchange, keys_sent, sales_cents) -> None:
     paid_on_rail = sum(s.amount_cents for s in exchange.settlements)
     assert ledger.balance(conn, None, "rtr_settlement") <= paid_on_rail
     in_doubt = sum(
-        p["amount_cents"] for p in payouts if p["status"] == "paying"
-    )  # lost answers: money may have moved, still held in transit
+        p["amount_cents"] for p in payouts if p["status"] in ("paying", "in_review")
+    )  # nobody can prove whether money moved: still held in transit
     assert paid_on_rail - ledger.balance(conn, None, "rtr_settlement") <= in_doubt
+
+    # 7. Never resent: each end-to-end ID reached the exchange in one pacs.008 only.
+    sent = Counter(
+        m.end_to_end_id
+        for m in map(iso.parse, exchange.received)
+        if isinstance(m, iso.CreditTransferMsg)
+    )
+    assert all(n == 1 for n in sent.values()), sent
+
+    # 8. Nothing left hanging once the clock has run on.
+    hanging = [p["id"] for p in payouts if p["status"] in ("requested", "funds_held", "paying")]
+    assert hanging == [], hanging

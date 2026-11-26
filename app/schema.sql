@@ -87,9 +87,16 @@ CREATE TABLE IF NOT EXISTS rail_attempt (
     status          TEXT NOT NULL,
     reject_class    TEXT CHECK (reject_class IN ('account', 'fraud', 'rail_availability', 'message')),
     reason_code     TEXT,
+    -- Status inquiry (ADR-3). timed_out_at is when we recorded the timeout,
+    -- always at or after the send, so the finality window counted from it
+    -- never closes early. inquiries_counted counts against the budget.
+    timed_out_at       TEXT,
+    next_inquiry_at    TEXT,
+    inquiries_counted  INTEGER NOT NULL DEFAULT 0,
     created_at      TEXT NOT NULL,
     updated_at      TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS rail_attempt_inquiry_due ON rail_attempt (status, next_inquiry_at);
 
 -- At most one live attempt per payout, enforced by the database.
 CREATE UNIQUE INDEX IF NOT EXISTS one_live_attempt_per_payout ON rail_attempt (payout_id)

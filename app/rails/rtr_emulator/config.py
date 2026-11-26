@@ -38,6 +38,15 @@ class Faults:
     # Settled, but the answer is lost on the way back: money moved, the
     # sender sees no answer. The case a blind resend turns into a double payout.
     lost_response_rate: float = 0.0
+    # The answer to a status inquiry (pacs.028) is lost: the sender still
+    # doesn't know, and must ask again later.
+    lost_inquiry_response_rate: float = 0.0
+    # The payment arrives but is stuck inside the network: the sender sees no
+    # answer, inquiries say "not found", then it settles after
+    # `late_settlement_delay_s`. Must be shorter than the finality window,
+    # because the exchange never settles past its own window.
+    late_settlement_rate: float = 0.0
+    late_settlement_delay_s: int = 0
 
 
 @dataclass(frozen=True)
@@ -69,7 +78,12 @@ class EmulatorConfig:
     seed: int = 0  # faults are random but repeatable
 
     def __post_init__(self) -> None:
-        for name in ("lost_request_rate", "lost_response_rate"):
+        for name in (
+            "lost_request_rate",
+            "lost_response_rate",
+            "lost_inquiry_response_rate",
+            "late_settlement_rate",
+        ):
             rate = getattr(self.faults, name)
             if not 0.0 <= rate <= 1.0:
                 raise ValueError(f"faults.{name} must be between 0 and 1, got {rate}")
@@ -77,6 +91,18 @@ class EmulatorConfig:
             raise ValueError("payee_matching.close_match_ratio must be in (0, 1]")
         if self.finality_window_s is not None and self.finality_window_s <= 0:
             raise ValueError("finality_window_s must be positive or null")
+        delay = self.faults.late_settlement_delay_s
+        if delay < 0:
+            raise ValueError("faults.late_settlement_delay_s can't be negative")
+        if (
+            self.faults.late_settlement_rate > 0
+            and self.finality_window_s is not None
+            and delay >= self.finality_window_s
+        ):
+            raise ValueError(
+                "faults.late_settlement_delay_s must be shorter than finality_window_s:"
+                " nothing settles past the finality window"
+            )
 
     @property
     def finality_window(self) -> timedelta | None:

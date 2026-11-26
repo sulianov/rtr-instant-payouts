@@ -17,6 +17,8 @@ from datetime import datetime, timedelta
 from app.clock import Clock
 from app.rails.base import (
     CreditTransfer,
+    InquiryOutcome,
+    InquiryStatus,
     PayeeCheck,
     PayeeMatch,
     RejectClass,
@@ -110,3 +112,38 @@ class RtrEmulatorAdapter:
                 SubmitStatus.REJECTED, classify(answer.reason_code), answer.reason_code
             )
         return SubmitOutcome(SubmitStatus.TIMEOUT)  # PDNG: not final yet, ask later
+
+    def status_inquiry(self, end_to_end_id: str) -> InquiryOutcome:
+        request = iso.StatusRequestMsg(
+            msg_id=f"INQ-{uuid.uuid4().hex[:24]}",
+            created_at=self._clock.now(),
+            original_end_to_end_id=end_to_end_id,
+        )
+        reply = self._exchange.handle(iso.build(request))
+        if reply is None:
+            return InquiryOutcome(InquiryStatus.NO_ANSWER)
+        try:
+            answer = iso.parse(reply)
+        except iso.MessageError:
+            return InquiryOutcome(InquiryStatus.NO_ANSWER)
+
+        if isinstance(answer, iso.MessageRejectMsg):
+            if answer.reason_code == iso.NOT_FOUND:
+                # Emulator convention (to confirm against the real spec): "no
+                # record of that payment". Never read as a reject: it may
+                # still be in flight.
+                return InquiryOutcome(InquiryStatus.NOT_FOUND, reason_code=iso.NOT_FOUND)
+            # Our inquiry itself was refused: it tells us nothing about the payment.
+            return InquiryOutcome(InquiryStatus.NO_ANSWER, reason_code=answer.reason_code)
+        if (
+            not isinstance(answer, iso.StatusReportMsg)
+            or answer.original_end_to_end_id != end_to_end_id
+        ):
+            return InquiryOutcome(InquiryStatus.NO_ANSWER)
+        if answer.status == iso.ACSC:
+            return InquiryOutcome(InquiryStatus.ACCEPTED)
+        if answer.status == iso.RJCT:
+            return InquiryOutcome(
+                InquiryStatus.REJECTED, classify(answer.reason_code), answer.reason_code
+            )
+        return InquiryOutcome(InquiryStatus.NO_ANSWER)  # PDNG: not final yet
