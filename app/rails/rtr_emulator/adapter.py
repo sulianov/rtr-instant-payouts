@@ -68,8 +68,10 @@ class RtrEmulatorAdapter:
         return self._exchange.is_reachable(institution_id)
 
     def confirm_payee(self, institution_id: str, account_number: str, holder_name: str):
-        result, reason = self._exchange.confirm_payee(institution_id, account_number, holder_name)
-        return PayeeCheck(PayeeMatch(result), reason)
+        result, reason, name = self._exchange.confirm_payee(
+            institution_id, account_number, holder_name
+        )
+        return PayeeCheck(PayeeMatch(result), reason, name)
 
     def settlement_report(self, until: datetime) -> list[SettlementLine]:
         return [

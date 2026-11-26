@@ -70,6 +70,9 @@ class InquiryOutcome:
 class PayeeCheck:
     result: PayeeMatch
     reason_code: str | None = None
+    # On a close match only, the name the receiving bank has on file, so the
+    # merchant can see what to fix (ADR-5). Never returned on a no match.
+    name_on_file: str | None = None
 
 
 @dataclass(frozen=True)

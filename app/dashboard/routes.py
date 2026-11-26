@@ -39,6 +39,9 @@ def summary(world: World) -> dict:
             " GROUP BY reason_code"
         ),
         "open_breaks": open_breaks(conn),
+        "open_ops_cases": conn.execute(
+            "SELECT count(*) FROM ops_case WHERE cleared_at IS NULL"
+        ).fetchone()[0],
         "recent_payouts": [dict(row) for row in recent],
         "paid_out_cents": ledger.balance(conn, None, "rtr_settlement"),
         "ledger_balanced": not ledger.unbalanced_txns(conn),

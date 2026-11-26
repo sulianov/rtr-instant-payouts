@@ -9,6 +9,14 @@ Request (`request_payout`), for one Idempotency-Key:
      funds + `funds_held` + an outbox item. The response is stored under the
      key in the same transaction, so a retry can never hold twice.
 
+What a payee result does depends on the bank account's history (ADR-5):
+  match                       → allowed
+  close_match / unavailable   → allowed on an established account (an
+                                earlier payout to it was paid); on a new one,
+                                instant is declined with the reason
+  no_match                    → declined; on a new account, an ops case too
+"Established" will also need "never disputed" once disputes exist.
+
 Worker (`run_once`), deterministic, driven by the clock:
   0. Attempts stuck in `submitted` past the submit timeout (e.g. the worker
      crashed mid-send) become `timed_out`: never resent blind (ADR-3).
@@ -130,7 +138,9 @@ def request_payout(
         )
         states.record_initial(conn, clock, "payout", payout_id, "requested")
 
-        failures = _run_checks(conn, clock, payout_id, merchant_id, amount_cents, payee, holdback)
+        failures = _run_checks(
+            conn, clock, payout_id, merchant_id, account, amount_cents, payee, holdback
+        )
         if failures:
             states.transition(
                 conn, clock, "payout", payout_id, "requested", "declined", reason=",".join(failures)
@@ -159,7 +169,9 @@ def request_payout(
         return response
 
 
-def _run_checks(conn, clock, payout_id, merchant_id, amount_cents, payee, holdback) -> list[str]:
+def _run_checks(
+    conn, clock, payout_id, merchant_id, account, amount_cents, payee, holdback
+) -> list[str]:
     """Platform checks plus confirmation of payee. Every check writes a row,
     passes included. Returns the reason codes of failed checks."""
     failures: list[str] = []
@@ -173,15 +185,45 @@ def _run_checks(conn, clock, payout_id, merchant_id, amount_cents, payee, holdba
         record("platform", "bank_account_on_file", "fail", "no_bank_account")
     else:
         record("platform", "bank_account_on_file", "pass")
-        # Receiver layer: the receiving bank gives the verdict. Thin path:
-        # warns go through; what a warn does is ADR-5's decision.
+        # Receiver layer: the receiving bank's verdict on the name.
         outcome = {
             PayeeMatch.MATCH: "pass",
             PayeeMatch.CLOSE_MATCH: "warn",
             PayeeMatch.UNAVAILABLE: "warn",
             PayeeMatch.NO_MATCH: "fail",
         }[payee.result]
-        record("receiver", "confirmation_of_payee", outcome, payee.reason_code or payee.result)
+        reason = None if outcome == "pass" else payee.reason_code or payee.result
+        record("receiver", "confirmation_of_payee", outcome, reason)
+
+        # Platform layer: what that verdict means for this account (ADR-5).
+        if payee.result is not PayeeMatch.MATCH:
+            established = _is_established(conn, account["id"])
+            if outcome == "warn":
+                # No proof the name is right: allowed only where the real
+                # merchant has been paid before.
+                if established:
+                    record("platform", "established_bank_account", "pass")
+                else:
+                    record(
+                        "platform",
+                        "established_bank_account",
+                        "fail",
+                        f"{payee.result}_new_account",
+                    )
+                    if payee.result is PayeeMatch.CLOSE_MATCH and payee.name_on_file:
+                        conn.execute(
+                            "UPDATE payout SET payee_name_on_file = ? WHERE id = ?",
+                            (payee.name_on_file, payout_id),
+                        )
+            elif not established:
+                # A name that doesn't match on a new account: the strongest
+                # takeover signal. Declined above; a human looks at it too.
+                record("platform", "established_bank_account", "fail", "no_match_new_account")
+                conn.execute(
+                    "INSERT INTO ops_case (kind, merchant_id, payout_id, detail, opened_at)"
+                    " VALUES ('payee_no_match_new_account', ?, ?, ?, ?)",
+                    (merchant_id, payout_id, payee.reason_code, to_iso(clock.now())),
+                )
 
     eligible = ledger.eligible_for_instant_cents(conn, clock, merchant_id, holdback)
     if amount_cents <= eligible:
@@ -467,6 +509,7 @@ def get_payout(conn: sqlite3.Connection, payout_id: str) -> dict | None:
         "status": row["status"],
         "created_at": row["created_at"],
         "checks": [dict(c) for c in checks],
+        **({"payee_name_on_file": row["payee_name_on_file"]} if row["payee_name_on_file"] else {}),
     }
 
 
@@ -488,6 +531,19 @@ def _replay(conn, merchant_id, key, request_hash) -> PayoutResponse | None:
 
 def _hash_request(**fields) -> str:
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+
+
+def _is_established(conn, bank_account_id: str) -> bool:
+    """ADR-5: an earlier payout to this bank account was paid. ("Never
+    disputed" joins this once disputes exist.)"""
+    return (
+        conn.execute(
+            "SELECT 1 FROM payout WHERE bank_account_id = ? AND status IN ('paid', 'reconciled')"
+            " LIMIT 1",
+            (bank_account_id,),
+        ).fetchone()
+        is not None
+    )
 
 
 def _bank_account(conn, merchant_id):

@@ -113,6 +113,15 @@ def test_payee_matching_comes_from_config(clock):
         EmulatorConfig(payee_matching=PayeeMatching(close_match_ratio=0))
 
 
+def test_payee_check_shares_the_name_on_file_only_on_a_close_match(clock):
+    _, rtr = build(clock)
+    assert rtr.confirm_payee("901", "1000001", "Maple Candel Co").name_on_file == (
+        "Maple Candle Co"
+    )
+    assert rtr.confirm_payee("901", "1000001", "Someone Else").name_on_file is None
+    assert rtr.confirm_payee("901", "1000001", "Maple Candle Co").name_on_file is None
+
+
 def test_payee_check_is_unavailable_for_an_unreachable_bank(clock):
     _, rtr = build(clock)
     assert rtr.confirm_payee("999", "1", "X").result is PayeeMatch.UNAVAILABLE

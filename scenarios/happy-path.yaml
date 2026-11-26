@@ -57,7 +57,8 @@ merchants:
     sales_cents: 180000
   - id: m3
     name: Prairie Tea House
-    # A large bank that joins RTR later: not reachable yet.
+    # A large bank that joins RTR later: not reachable yet, so the payee check
+    # is unavailable and instant is declined on this new account (ADR-5).
     bank_account: {institution_id: "951", number: "2000001", holder_name: "Prairie Tea House"}
     sales_cents: 40000
 

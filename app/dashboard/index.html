@@ -86,6 +86,7 @@ async function refresh() {
     ["Reconciled", byStatus.reconciled || 0],
     ["Paid out over RTR", dollars(s.paid_out_cents)],
     ["Open breaks", s.open_breaks.length, s.open_breaks.length ? "bad" : "ok"],
+    ["Open ops cases", s.open_ops_cases, s.open_ops_cases ? "bad" : "ok"],
     ["Ledger balanced", s.ledger_balanced ? "Yes" : "NO", s.ledger_balanced ? "ok" : "bad"],
     ["RTR coverage", `${s.rtr_reachable} / ${s.rtr_participants} banks`],
   ];

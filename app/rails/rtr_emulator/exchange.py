@@ -74,14 +74,17 @@ class Exchange:
 
     def confirm_payee(
         self, institution_id: str, account_number: str, holder_name: str
-    ) -> tuple[str, str | None]:
-        """Returns (match | close_match | no_match | unavailable, reason code)."""
+    ) -> tuple[str, str | None, str | None]:
+        """Returns (match | close_match | no_match | unavailable, reason code,
+        the name on file). The name is shared on a close match only: on a no
+        match, handing it out would help someone fishing for account names."""
         if not self.is_reachable(institution_id):
-            return "unavailable", NOT_REACHABLE
+            return "unavailable", NOT_REACHABLE, None
         account = self._accounts.get((institution_id, account_number))
         if account is None:
-            return "no_match", INVALID_ACCOUNT
-        return self._names(account.holder_name, holder_name), None
+            return "no_match", INVALID_ACCOUNT, None
+        result = self._names(account.holder_name, holder_name)
+        return result, None, account.holder_name if result == "close_match" else None
 
     def settlement_report(self, until: datetime) -> list[Settlement]:
         """The exchange's record of money moved, up to `until`."""

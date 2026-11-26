@@ -138,22 +138,79 @@ def test_over_eligible_is_declined_with_no_money_moved(api, conn):
     assert pay(api, amount_cents=9_000, key="key-2").json()["status"] == "funds_held"
 
 
-def test_payee_no_match_declines(api, rtr):
+# --- Confirmation of payee, by bank-account history (ADR-5) ------------------
+
+
+def checks_of(body):
+    return [(c["layer"], c["check_name"], c["outcome"], c["reason_code"]) for c in body["checks"]]
+
+
+def ops_cases(conn):
+    return [tuple(r) for r in conn.execute("SELECT kind, payout_id FROM ops_case")]
+
+
+def establish(api, conn, clock, rtr):
+    """One successful payout to the bank account makes it established."""
+    rtr.payee = PayeeMatch.MATCH
+    payout_id = pay(api, amount_cents=1_000, key="first").json()["id"]
+    service.run_once(conn, clock, {"rtr": rtr})
+    assert payout_status(conn, payout_id) == "paid"
+
+
+@pytest.mark.parametrize("result", [PayeeMatch.CLOSE_MATCH, PayeeMatch.UNAVAILABLE])
+def test_payee_warn_on_a_new_account_declines_instant(api, conn, rtr, result):
+    rtr.payee = result
+    body = pay(api).json()
+    assert body["status"] == "declined"
+    assert ("platform", "established_bank_account", "fail", f"{result}_new_account") in (
+        checks_of(body)
+    )
+    assert ledger.balance(conn, "m1", "payouts_in_transit") == 0  # nothing held
+    assert ops_cases(conn) == []  # a warn is friction, not a takeover signal
+
+
+def test_close_match_decline_shows_the_name_the_bank_has_on_file(api, rtr):
+    rtr.payee = PayeeMatch.CLOSE_MATCH
+    body = pay(api).json()
+    assert body["payee_name_on_file"] == "Name On File Co"
+    assert pay(api).json() == body  # the replay carries it too
+
+
+@pytest.mark.parametrize("result", [PayeeMatch.CLOSE_MATCH, PayeeMatch.UNAVAILABLE])
+def test_payee_warn_on_an_established_account_is_allowed(api, conn, clock, rtr, result):
+    establish(api, conn, clock, rtr)
+    rtr.payee = result
+    body = pay(api, amount_cents=2_000).json()
+    assert body["status"] == "funds_held"
+    checks = checks_of(body)
+    assert ("receiver", "confirmation_of_payee", "warn", result.value) in checks  # ops sees it
+    assert ("platform", "established_bank_account", "pass", None) in checks
+    assert "payee_name_on_file" not in body
+
+
+def test_payee_no_match_on_a_new_account_declines_and_opens_an_ops_case(api, conn, rtr):
     rtr.payee = PayeeMatch.NO_MATCH
     body = pay(api).json()
     assert body["status"] == "declined"
-    assert ("receiver", "confirmation_of_payee", "fail") in [
-        (c["layer"], c["check_name"], c["outcome"]) for c in body["checks"]
-    ]
+    assert ("receiver", "confirmation_of_payee", "fail", "no_match") in checks_of(body)
+    assert ops_cases(conn) == [("payee_no_match_new_account", body["id"])]
+    assert "payee_name_on_file" not in body  # never hand out the name on a no match
 
 
-def test_payee_close_match_warns_and_proceeds(api, rtr):
+def test_payee_no_match_on_an_established_account_declines_without_a_case(api, conn, clock, rtr):
+    establish(api, conn, clock, rtr)
+    rtr.payee = PayeeMatch.NO_MATCH
+    body = pay(api, amount_cents=2_000).json()
+    assert body["status"] == "declined"
+    assert ops_cases(conn) == []
+
+
+def test_a_released_payout_does_not_make_an_account_established(api, conn, clock, rtr):
+    rtr.outcomes.append(reject(RejectClass.ACCOUNT, "AC04"))
+    pay(api, amount_cents=1_000, key="first")
+    service.run_once(conn, clock, {"rtr": rtr})
     rtr.payee = PayeeMatch.CLOSE_MATCH
-    body = pay(api).json()
-    assert body["status"] == "funds_held"
-    assert ("receiver", "confirmation_of_payee", "warn") in [
-        (c["layer"], c["check_name"], c["outcome"]) for c in body["checks"]
-    ]
+    assert pay(api, amount_cents=2_000).json()["status"] == "declined"
 
 
 # --- Rail outcomes -----------------------------------------------------------

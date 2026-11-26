@@ -109,7 +109,7 @@ The worker sends each `pacs.008` from the outbox. If it crashes after sending bu
 
 ## ADR-5 — Confirmation-of-payee mismatch
 
-**Status:** Rough draft, Nov 26, 2026. Decided; the code follows in the next build step.
+**Status:** Rough draft, Nov 26, 2026. Decided and built the same day. "Never disputed" joins the established check once disputes exist; until then, established means an earlier payout to the account was paid.
 
 **Context:** the threat is account takeover. An attacker gets into a merchant's account, swaps in their own bank account and takes an instant payout before anyone notices. RTR is irrevocable, so the money is gone. Confirmation of payee asks the receiving bank whether the name on the account matches the merchant. It runs once, with the platform checks, before funds are held. Its answer is `match`, `close_match`, `no_match` or `unavailable`.
 

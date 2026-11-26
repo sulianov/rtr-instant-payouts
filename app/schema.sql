@@ -72,6 +72,9 @@ CREATE TABLE IF NOT EXISTS payout (
     speed            TEXT NOT NULL CHECK (speed IN ('instant', 'standard')),
     status           TEXT NOT NULL,
     idempotency_key  TEXT NOT NULL,
+    -- Set when instant was declined on a close match (ADR-5): the name the
+    -- receiving bank has on file, shown to the merchant.
+    payee_name_on_file  TEXT,
     created_at       TEXT NOT NULL,
     updated_at       TEXT NOT NULL,
     UNIQUE (merchant_id, idempotency_key)
@@ -147,6 +150,18 @@ CREATE TABLE IF NOT EXISTS outbox (
     done_at     TEXT
 );
 CREATE INDEX IF NOT EXISTS outbox_due ON outbox (done_at, due_at);
+
+-- Ops cases: signals a human must look at. A work queue: cleared_at is set
+-- when ops closes it. Opening one never moves money.
+CREATE TABLE IF NOT EXISTS ops_case (
+    id           INTEGER PRIMARY KEY,
+    kind         TEXT NOT NULL CHECK (kind IN ('payee_no_match_new_account')),
+    merchant_id  TEXT NOT NULL REFERENCES merchant (id),
+    payout_id    TEXT REFERENCES payout (id),
+    detail       TEXT,
+    opened_at    TEXT NOT NULL,
+    cleared_at   TEXT
+);
 
 -- Reconciliation breaks: anything the three-way match (payout records ↔
 -- ledger ↔ rail settlement report) couldn't line up. A work queue with an

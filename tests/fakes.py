@@ -59,7 +59,8 @@ class FakeRail:
         return institution_id not in self.unreachable
 
     def confirm_payee(self, institution_id: str, account_number: str, holder_name: str):
-        return PayeeCheck(self.payee)
+        name = "Name On File Co" if self.payee is PayeeMatch.CLOSE_MATCH else None
+        return PayeeCheck(self.payee, name_on_file=name)
 
     def settlement_report(self, until: datetime) -> list[SettlementLine]:
         return [line for line in self.report if line.settled_at <= until]

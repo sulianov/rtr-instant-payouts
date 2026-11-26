@@ -15,7 +15,7 @@ How this project was built with AI: what each tool did, where it was right, and 
 
 ---
 
-### 2026-11-26 — ADR-5, status inquiry and the "not found" rule
+### 2026-11-26 — ADR-5 (decision and code), status inquiry and the "not found" rule
 
 - **Tool:** Claude Code (desktop and Remote Control)
 - **Built:**
@@ -28,7 +28,11 @@ How this project was built with AI: what each tool did, where it was right, and 
     The payment itself is never resent. The finality window is counted from when the timeout was recorded, which is never earlier than the send, so it can't close early.
   - Emulator: a late-settlement fault (stuck in the network, "not found", then settles inside the window), lost answers to inquiries, and a config check that late settlement fits inside the window.
   - The invariant test gained these faults, a drain phase, "never resent" (one `pacs.008` per end-to-end ID) and "nothing left hanging".
-  - 125 tests.
+  - ADR-5 in code:
+    - The payee result now depends on the bank account's history. "Established" means an earlier payout to it was paid; "never disputed" waits for disputes.
+    - A warn on a new account declines instant. A close-match decline shows the merchant the name the bank has on file, which is never shared on a no match.
+    - A no match on a new account opens an ops case: a new `ops_case` table and a dashboard tile.
+  - 132 tests.
 - **Decisions:**
   - Placeholders, to confirm: first inquiry 30 s after the timeout, then every 2 minutes, with a budget of 5 inconclusive inquiries.
   - With a known window, inquiries before it closes don't count against the budget, and one is booked for the moment it closes.
@@ -37,7 +41,8 @@ How this project was built with AI: what each tool did, where it was right, and 
   - Checked the new rules by breaking them on purpose. A resend after an inquiry was caught straight away.
   - Releasing on any "not found" (ignoring the window) was *not* caught at first: the random runs rarely produced a late settlement on an account where money could move. Re-weighted the generator and pinned that case as a fixed example; now it fails loudly.
 - **AI got wrong / I corrected:**
-- **Open:** ADR-5 in code; reconciliation breaks opened before an inquiry resolves the payout stay open (auto-resolution); EFT fallback; the fraud block; Fly deploy prep.
+- **Side effect worth knowing:** the demo's third merchant banks where RTR isn't live yet. The payee check comes back `unavailable`, so instant is now declined up front instead of held and then released. The merchant message should say "your bank isn't on the real-time network yet", not "we couldn't check the name": the receiver check row keeps the bank's code (`AB08`) for that.
+- **Open:** reconciliation breaks opened before an inquiry resolves the payout stay open (auto-resolution); EFT fallback; the fraud block; Fly deploy prep.
 - **Time:** _fill in_
 
 ### 2026-11-25/26 — Thin end-to-end path
