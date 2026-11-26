@@ -51,8 +51,12 @@ class SimClock:
 
 
 def to_iso(moment: datetime) -> str:
-    """ISO 8601 in UTC with a 'Z' suffix, e.g. 2026-11-25T14:03:00Z."""
-    return _require_utc(moment).isoformat().replace("+00:00", "Z")
+    """ISO 8601 in UTC, fixed width, e.g. 2026-11-25T14:03:00.000Z.
+
+    Always millisecond precision, so stored times sort correctly as strings
+    (a variable-width format would put "14:00:00.5Z" before "14:00:00Z").
+    """
+    return _require_utc(moment).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def _require_utc(moment: datetime) -> datetime:

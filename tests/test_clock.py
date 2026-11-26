@@ -39,8 +39,11 @@ def test_system_clock_returns_aware_utc():
     assert now.utcoffset() == timedelta(0)
 
 
-def test_to_iso_uses_utc_z_suffix():
-    assert to_iso(datetime(2026, 11, 25, 14, 3, tzinfo=UTC)) == "2026-11-25T14:03:00Z"
+def test_to_iso_uses_utc_z_suffix_and_fixed_width():
+    assert to_iso(datetime(2026, 11, 25, 14, 3, tzinfo=UTC)) == "2026-11-25T14:03:00.000Z"
+    later = datetime(2026, 11, 25, 14, 3, 0, 500_000, tzinfo=UTC)
+    assert to_iso(later) == "2026-11-25T14:03:00.500Z"
+    assert to_iso(later) > to_iso(datetime(2026, 11, 25, 14, 3, tzinfo=UTC))
 
 
 @given(steps=st.lists(st.integers(min_value=0, max_value=10**7), max_size=50))
