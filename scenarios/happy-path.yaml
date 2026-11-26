@@ -2,7 +2,7 @@
 # Institutions and accounts are fictional. IDs in the 9xx range are not real
 # Canadian institution numbers.
 name: happy-path
-description: Instant payouts to reachable banks; nothing goes wrong.
+description: Instant payouts with no faults; one merchant banks where RTR isn't live yet.
 
 emulator:
   dedupe_e2e: false          # headline runs assume the rail does NOT dedupe (ADR-3)
@@ -39,3 +39,27 @@ emulator:
   faults:
     lost_request_rate: 0.0
     lost_response_rate: 0.0
+
+# Platform side: merchants, their payout bank accounts and recent sales.
+# The emulator's `accounts` above are the receiving banks' side of the same
+# accounts.
+merchants:
+  - id: m1
+    name: Maple Candle Co
+    bank_account: {institution_id: "901", number: "1000001", holder_name: "Maple Candle Co"}
+    sales_cents: 25000
+  - id: m2
+    name: North Shore Bikes
+    bank_account: {institution_id: "903", number: "1000002", holder_name: "North Shore Bikes Inc"}
+    sales_cents: 180000
+  - id: m3
+    name: Prairie Tea House
+    # A large bank that joins RTR later: not reachable yet.
+    bank_account: {institution_id: "951", number: "2000001", holder_name: "Prairie Tea House"}
+    sales_cents: 40000
+
+# What `make demo` does: one instant payout per line, in order.
+demo_payouts:
+  - {merchant_id: m1, amount_cents: 5000}
+  - {merchant_id: m2, amount_cents: 120000}
+  - {merchant_id: m3, amount_cents: 10000}

@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Instant payouts sandbox — ops</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #f7f7f5; --card: #fff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e4e4df;
+    --ok: #1f7a4d; --bad: #b3261e; --accent: #2f5bd3;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--ink); }
+  header { display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; border-bottom: 1px solid var(--line); background: var(--card); }
+  h1 { font-size: 17px; margin: 0; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; }
+  .sub { color: var(--muted); font-size: 12px; }
+  main { padding: 20px 24px; display: grid; gap: 16px; max-width: 1200px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+  .tile, .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+  .tile .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile .k { color: var(--muted); font-size: 12px; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 800px) { .row { grid-template-columns: 1fr; } }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  td.num { text-align: right; }
+  .empty { color: var(--muted); padding: 8px 0; }
+  button { font: inherit; padding: 8px 14px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  code { font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Instant payouts sandbox</h1>
+    <div class="sub">Mock real-time rail · simulated data · no real money · <span id="now"></span></div>
+  </div>
+  <button id="run">Run demo payouts</button>
+</header>
+<main>
+  <section class="tiles" id="tiles"></section>
+  <section class="row">
+    <div class="card"><h2>Payouts by status</h2><canvas id="statusChart" height="160"></canvas></div>
+    <div class="card"><h2>Open reconciliation breaks</h2><div id="breaks"></div></div>
+  </section>
+  <section class="card"><h2>Recent payouts</h2><div id="recent"></div></section>
+</main>
+<script>
+const dollars = c => (c < 0 ? "-" : "") + "$" + (Math.abs(c) / 100).toLocaleString("en-CA", {minimumFractionDigits: 2});
+let chart;
+
+function el(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text !== undefined && text !== null) node.textContent = text;  // textContent: never HTML
+  if (cls) node.className = cls;
+  return node;
+}
+
+function table(target, columns, rows, empty) {
+  target.replaceChildren();
+  if (!rows.length) { target.append(el("div", empty, "empty")); return; }
+  const t = el("table"), head = el("tr");
+  columns.forEach(([label]) => head.append(el("th", label)));
+  t.append(head);
+  rows.forEach(row => {
+    const tr = el("tr");
+    columns.forEach(([, get, cls]) => tr.append(el("td", get(row), cls)));
+    t.append(tr);
+  });
+  target.append(t);
+}
+
+async function refresh() {
+  const s = await (await fetch("/api/summary")).json();
+  document.getElementById("now").textContent = "as of " + s.now.slice(0, 19).replace("T", " ") + " UTC";
+
+  const byStatus = s.payouts_by_status;
+  const total = Object.values(byStatus).reduce((a, b) => a + b, 0);
+  const tiles = [
+    ["Payouts", total],
+    ["Reconciled", byStatus.reconciled || 0],
+    ["Paid out over RTR", dollars(s.paid_out_cents)],
+    ["Open breaks", s.open_breaks.length, s.open_breaks.length ? "bad" : "ok"],
+    ["Ledger balanced", s.ledger_balanced ? "Yes" : "NO", s.ledger_balanced ? "ok" : "bad"],
+    ["RTR coverage", `${s.rtr_reachable} / ${s.rtr_participants} banks`],
+  ];
+  const box = document.getElementById("tiles");
+  box.replaceChildren(...tiles.map(([k, v, cls]) => {
+    const tile = el("div", null, "tile");
+    tile.append(el("div", v, "v " + (cls || "")), el("div", k, "k"));
+    return tile;
+  }));
+
+  const order = ["requested", "declined", "funds_held", "paying", "in_review", "paid", "reconciled", "released"];
+  const labels = order.filter(st => byStatus[st]);
+  const data = labels.map(st => byStatus[st]);
+  if (!chart) {
+    chart = new Chart(document.getElementById("statusChart"), {
+      type: "bar",
+      data: { labels, datasets: [{ data, backgroundColor: "#2f5bd3" }] },
+      options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } },
+    });
+  } else {
+    chart.data.labels = labels; chart.data.datasets[0].data = data; chart.update();
+  }
+
+  table(document.getElementById("breaks"), [
+    ["Kind", b => b.kind], ["Rail", b => b.rail], ["Payout", b => (b.payout_id || "—").slice(0, 11)],
+    ["Detail", b => b.detail], ["Detected", b => b.detected_at.slice(11, 19)],
+  ], s.open_breaks, "None. Every settled payment matches the ledger and payout records.");
+
+  table(document.getElementById("recent"), [
+    ["Payout", p => p.id.slice(0, 11) + "…"], ["Merchant", p => p.merchant_id],
+    ["Amount", p => dollars(p.amount_cents), "num"], ["Rail", p => p.rail || "—"],
+    ["Status", p => p.status], ["Created (UTC)", p => p.created_at.slice(0, 19).replace("T", " ")],
+  ], s.recent_payouts, "No payouts yet.");
+}
+
+document.getElementById("run").addEventListener("click", async e => {
+  e.target.disabled = true;
+  try { await fetch("/api/demo/run", { method: "POST" }); await refresh(); }
+  finally { e.target.disabled = false; }
+});
+refresh();
+</script>
+</body>
+</html>

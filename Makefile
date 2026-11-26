@@ -11,13 +11,13 @@ lint:
 	uv run ruff format --check .
 
 demo:
-	@echo "demo: not built yet (thin end-to-end path, Nov 25-27)"
+	uv run python -m app.demo
 
 scenario:
 	@echo "scenario NAME=$(NAME): not built yet"
 
 dashboard:
-	@echo "dashboard: not built yet"
+	uv run uvicorn --factory app.server:build_app --port 8000
 
 # Deploying publishes to a public URL: only run after explicit OK.
 deploy:

@@ -15,6 +15,31 @@ How this project was built with AI: what each tool did, where it was right, and 
 
 ---
 
+### 2026-11-25/26 — Thin end-to-end path
+
+- **Tool:** Claude Code (desktop)
+- **Built:** the whole thin path, one component per commit, tests passing at each step (112 at the end).
+  - Repo setup: `uv`, Makefile, simulated clock with a guard test against wall-clock reads, explicit SQLite transactions.
+  - Ledger: append-only (database triggers), balanced posting, the hold in the same transaction as the eligibility check, the ADR-2 holdback calculated on read.
+  - Orchestrator: the `Idempotency-Key` API (replay returns the same response, a different payload returns 409), both state machines with compare-and-set, the `check_result` rows, and the outbox worker. The worker commits the attempt before calling the rail; a crash mid-send becomes `timed_out`, never a resend.
+  - RTR emulator: simplified ISO 20022 (`pacs.008`/`pacs.028` in, `pacs.002`/`admi.002` out) with a hardened XML parser; an exchange with a participant list that grows over time, account states, confirmation of payee and a settlement record; `dedupe_e2e`, lost-request and lost-response faults; the adapter maps reject codes to the four classes.
+  - Reconciliation: three-way match by end-to-end ID (`paid → reconciled`), five break types in a queue, the 1-hour RTR guardrail.
+  - `make demo` (three payouts, step by step) and `make dashboard` (one page: tiles, status chart, breaks, recent payouts, a demo button).
+  - The first Hypothesis invariant test: random payouts, replays, lost messages and time gaps, with dedup off and the finality window known or unknown, 200 runs. Zero double payouts, the books balance, money is conserved, one payout per key.
+- **Decisions:**
+  - Bank details, faults and payee-matching rules live in the scenario file. The reject code → class mapping stays in code: it's a safety rule, so it changes through review and a test, not a config edit.
+  - Messages follow the public ISO 20022 standard, not Payments Canada's spec text, which carries a no-reuse notice.
+  - "Not found" in reply to a `pacs.028` is an emulator convention (`admi.002` with `NOTF`), to confirm against the real spec. It is never read as a reject.
+- **AI got right:**
+  - Made a confirmation-of-payee network call run before the database write lock is taken.
+  - Found a latent ledger bug: platform-account balances always read 0 (`= NULL` never matches in SQL). Fixed, with a regression test.
+  - Checked the invariant test by breaking the code on purpose: a blind resend after a timeout made it fail with a double payout, shrunk to a minimal case.
+- **AI got wrong / I corrected:**
+  - One test expected a rail reject for an unknown account. Confirmation of payee correctly declined it before anything was sent; the test now uses a closed account.
+- **Placeholders to decide:** confirmation-of-payee warns (close match, unavailable) let the payout through for now; that's ADR-5's call.
+- **Open for Nov 28–29:** status inquiry and the "not found" rule on the orchestrator side, EFT fallback, the fraud block, the full ledger entry types, late-settlement and outage faults, 10,000-run invariants.
+- **Time:** _fill in_
+
 ### 2026-11-24 — Design decisions, ADR-3 and ADR-2 drafts
 
 - **Tool:** Claude Code (desktop and Remote Control)
@@ -58,7 +83,7 @@ How this project was built with AI: what each tool did, where it was right, and 
 - **Tool:** Claude (chat, on my phone) with web research
 - **Built:** SCOPE.md, CLAUDE.md and this log. Checked the current facts: RTR went live on Nov 9, 2026; the RTR message flows (pacs.008, pacs.028, admi.002); a target platform's payout timing in Canada and its product process.
 - **Decisions:**
-  - Instant payouts on RTR over other payments ideas: the rail is brand new, the program is cross-org by nature, and it builds on my earlier real-time payments work.
+  - Instant payouts on RTR over other payments ideas: the rail is brand new, the program is cross-org by nature, and it builds on my previous real-time payments work.
   - Python + SQLite, so setup takes close to zero effort.
   - Program pack written in five product phases.
   - Code stays local for now, with no GitHub repo. The hosted demo on Fly.io is part of the MVP.
