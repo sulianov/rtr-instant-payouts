@@ -46,3 +46,106 @@ CREATE TRIGGER IF NOT EXISTS ledger_txn_no_update BEFORE UPDATE ON ledger_txn
 BEGIN SELECT RAISE(ABORT, 'ledger is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS ledger_txn_no_delete BEFORE DELETE ON ledger_txn
 BEGIN SELECT RAISE(ABORT, 'ledger is append-only'); END;
+
+-- ---------------------------------------------------------------------------
+-- Payouts
+-- ---------------------------------------------------------------------------
+
+-- The merchant's registered payout bank account. Fake data only.
+-- A separate table (not columns on merchant) so account changes and the
+-- cooling-off rule can be added without reshaping.
+CREATE TABLE IF NOT EXISTS bank_account (
+    id              TEXT PRIMARY KEY,
+    merchant_id     TEXT NOT NULL REFERENCES merchant (id),
+    institution_id  TEXT NOT NULL,
+    account_number  TEXT NOT NULL,
+    holder_name     TEXT NOT NULL,
+    added_at        TEXT NOT NULL
+);
+
+-- The rail-agnostic parent. Owns the ledger hold and the Idempotency-Key.
+CREATE TABLE IF NOT EXISTS payout (
+    id               TEXT PRIMARY KEY,
+    merchant_id      TEXT NOT NULL REFERENCES merchant (id),
+    bank_account_id  TEXT REFERENCES bank_account (id),
+    amount_cents     INTEGER NOT NULL CHECK (typeof(amount_cents) = 'integer' AND amount_cents > 0),
+    speed            TEXT NOT NULL CHECK (speed IN ('instant', 'standard')),
+    status           TEXT NOT NULL,
+    idempotency_key  TEXT NOT NULL,
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL,
+    UNIQUE (merchant_id, idempotency_key)
+);
+
+-- One try on one rail. Owns the end-to-end ID.
+CREATE TABLE IF NOT EXISTS rail_attempt (
+    id              TEXT PRIMARY KEY,
+    payout_id       TEXT NOT NULL REFERENCES payout (id),
+    rail            TEXT NOT NULL CHECK (rail IN ('rtr', 'eft')),
+    direction       TEXT NOT NULL DEFAULT 'outbound' CHECK (direction IN ('outbound')),
+    end_to_end_id   TEXT NOT NULL UNIQUE,
+    status          TEXT NOT NULL,
+    reject_class    TEXT CHECK (reject_class IN ('account', 'fraud', 'rail_availability', 'message')),
+    reason_code     TEXT,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+
+-- At most one live attempt per payout, enforced by the database.
+CREATE UNIQUE INDEX IF NOT EXISTS one_live_attempt_per_payout ON rail_attempt (payout_id)
+    WHERE status IN ('submitted', 'timed_out', 'inquiry');
+
+-- Every status change, for both state machines. Append-only.
+CREATE TABLE IF NOT EXISTS state_event (
+    id           INTEGER PRIMARY KEY,
+    entity       TEXT NOT NULL CHECK (entity IN ('payout', 'rail_attempt')),
+    entity_id    TEXT NOT NULL,
+    from_status  TEXT,
+    to_status    TEXT NOT NULL,
+    actor        TEXT NOT NULL CHECK (actor IN ('system', 'ops')),
+    reason       TEXT,
+    at           TEXT NOT NULL
+);
+
+-- Why a payout is where it is: one row per check run. Append-only.
+CREATE TABLE IF NOT EXISTS check_result (
+    id               INTEGER PRIMARY KEY,
+    payout_id        TEXT NOT NULL REFERENCES payout (id),
+    rail_attempt_id  TEXT REFERENCES rail_attempt (id),
+    layer            TEXT NOT NULL CHECK (layer IN ('platform', 'rail', 'receiver')),
+    check_name       TEXT NOT NULL,
+    outcome          TEXT NOT NULL CHECK (outcome IN ('pass', 'warn', 'fail')),
+    reason_code      TEXT,
+    at               TEXT NOT NULL
+);
+
+-- Same key + same payload → same response; same key + different payload → 409.
+CREATE TABLE IF NOT EXISTS idempotency_record (
+    merchant_id      TEXT NOT NULL,
+    idempotency_key  TEXT NOT NULL,
+    request_hash     TEXT NOT NULL,
+    status_code      INTEGER NOT NULL,
+    response_json    TEXT NOT NULL,
+    created_at       TEXT NOT NULL,
+    PRIMARY KEY (merchant_id, idempotency_key)
+);
+
+-- Work for the worker, written in the same transaction as the change that
+-- needs it. The worker picks up items whose due_at has passed.
+CREATE TABLE IF NOT EXISTS outbox (
+    id          INTEGER PRIMARY KEY,
+    kind        TEXT NOT NULL CHECK (kind IN ('send_payout')),
+    payout_id   TEXT NOT NULL REFERENCES payout (id),
+    due_at      TEXT NOT NULL,
+    done_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS outbox_due ON outbox (done_at, due_at);
+
+CREATE TRIGGER IF NOT EXISTS state_event_no_update BEFORE UPDATE ON state_event
+BEGIN SELECT RAISE(ABORT, 'state_event is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS state_event_no_delete BEFORE DELETE ON state_event
+BEGIN SELECT RAISE(ABORT, 'state_event is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS check_result_no_update BEFORE UPDATE ON check_result
+BEGIN SELECT RAISE(ABORT, 'check_result is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS check_result_no_delete BEFORE DELETE ON check_result
+BEGIN SELECT RAISE(ABORT, 'check_result is append-only'); END;

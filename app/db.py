@@ -21,7 +21,9 @@ def connect(path: str | Path = ":memory:") -> sqlite3.Connection:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     # isolation_level=None: sqlite3 never opens transactions on its own;
     # every transaction is started explicitly by `transaction()`.
-    conn = sqlite3.connect(path, isolation_level=None)
+    # check_same_thread=False: the API serves requests on one event-loop
+    # thread, which isn't the thread that opened the connection.
+    conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
