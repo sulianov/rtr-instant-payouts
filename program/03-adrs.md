@@ -109,4 +109,45 @@ The worker sends each `pacs.008` from the outbox. If it crashes after sending bu
 
 ## ADR-5 — Confirmation-of-payee mismatch
 
-*Not drafted yet. Confirmation of payee runs once, before funds are held; this ADR decides what `warn` (close match) and `fail` (no match) do.*
+**Status:** Rough draft, Nov 26, 2026. Decided; the code follows in the next build step.
+
+**Context:** the threat is account takeover. An attacker gets into a merchant's account, swaps in their own bank account and takes an instant payout before anyone notices. RTR is irrevocable, so the money is gone. Confirmation of payee asks the receiving bank whether the name on the account matches the merchant. It runs once, with the platform checks, before funds are held. Its answer is `match`, `close_match`, `no_match` or `unavailable`.
+
+**The insight:** a name mismatch on a bank account the merchant has been paid to for months is almost always noise ("Inc" vs "Incorporated"). The same mismatch on a bank account added yesterday is the attack pattern. So the decision depends on the name result *and* on how established the bank account is.
+
+**Decision:**
+
+| Payee check | Established bank account | New bank account |
+|---|---|---|
+| `match` | Instant allowed | Instant allowed (cooling-off still applies) |
+| `close_match` | Instant allowed; the `warn` row surfaces to ops | Instant declined; the merchant sees why and the name the bank has on file, and can take a standard payout |
+| `unavailable` | Same as `close_match`: no answer is no evidence | Same as `close_match` |
+| `no_match` | Declined | Declined, plus an ops flag (strongest takeover signal) |
+
+**"Established" is evidence-based:** at least one earlier payout to this bank account succeeded and was never disputed. The real merchant has been paid there and would have complained if the account weren't theirs. In merchant words: "your first payout to a new bank account is standard; instant unlocks after that." Until standard payouts exist, a declined instant payout tells the merchant to retry once standard payouts are available.
+
+**Options considered for a warn (`close_match`, `unavailable`):**
+
+| Option | Why not (or why) |
+|---|---|
+| Let it through, flag for ops | No friction, but exactly how an attacker with a near-name account gets paid. |
+| Always refuse instant | Safe, but honest merchants with "Inc" vs "Incorporated" hit it on every payout: support load and churn. |
+| Hold for ops review | Needs 24/7 ops for a 24/7 rail, and defeats "instant". |
+| **Risk-based on the bank account's history (chosen)** | Only the first payout to a new account is slowed, which is the moment of highest risk. |
+
+**Options considered for "established":**
+
+| Option | Why not (or why) |
+|---|---|
+| Time-based (added more than N days ago) | Overlaps with the cooling-off period, so it adds little on its own. |
+| **Evidence-based (an earlier successful, undisputed payout) (chosen)** | Doesn't overlap with cooling-off, and is easy to explain to merchants. |
+
+**How it fits with the other account-takeover controls:** cooling-off checks *when* the bank account changed (no instant payouts for a set time after a change, so the real merchant can see the "bank account changed" notice and react). Confirmation of payee checks *whose* account it is. Step-up authentication on the bank change checks *who* made it. Each covers a gap in the others: an attacker who opens an account in the merchant's exact name passes the payee check but is still stopped by cooling-off.
+
+**What each team wants:**
+- **Risk:** refuse instant on any doubt.
+- **Product:** no friction on payouts.
+- **Support:** few confused merchants and a clear reason when instant is refused.
+- **Ops:** a queue only for the real takeover signals, not every "Inc" mismatch.
+
+**Proof:** the `ato-wave` scenario (bank account changed, then instant payout attempts) shows the takeover attempts stopped and the false-positive rate on established accounts.

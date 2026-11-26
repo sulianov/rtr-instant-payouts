@@ -282,6 +282,8 @@ The note and who to send it to are per target; see `targets/<company>.md`.
    4. If the merchant returns, new sales repay the written-off debt first through `recovery` entries, which shrink the loss. **All payouts (instant and standard) stay blocked until the debt is repaid.**
    - An optional `recovery_fee` exists as config, default 0. Whether a fee or interest on the debt is allowed is a policy and legal decision (terms of service, Canadian law), not engineering's: Legal to decide.
    - The dashboard shows the loss rate (write-offs ÷ instant payout volume), the number behind the Risk vs Product holdback trade-off.
+8. **ADR-5: what a confirmation-of-payee result does. Decided Nov 26.** The answer depends on the name result and on whether the bank account is **established**: at least one earlier payout to it succeeded and was never disputed (evidence-based, chosen over time-based, which would overlap with cooling-off). `match` → instant allowed. `close_match` or `unavailable` → instant allowed on an established account (the warn surfaces to ops); declined on a new account, with the reason and the name on file shown to the merchant, who can take a standard payout. `no_match` → declined; on a new account it also raises an ops flag. Cooling-off (no instant for a set time after a bank-account change) stays a separate eligibility rule: confirmation of payee checks whose account it is, cooling-off checks when it changed.
+
 **Dependency to track (risk register, ADR-3)**
 - Confirm RTR's duplicate-detection and finality rules (which ID, what time window) with Payments Canada or the participant bank. Until confirmed, design as if neither exists.
 
