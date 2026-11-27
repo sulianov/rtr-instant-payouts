@@ -67,6 +67,12 @@ class RtrEmulatorAdapter:
     def is_reachable(self, institution_id: str) -> bool:
         return self._exchange.is_reachable(institution_id)
 
+    def accepts_at(self, now: datetime) -> datetime:
+        return now  # 24/7/365
+
+    def settles_by(self, accepted_at: datetime) -> datetime:
+        return accepted_at  # accepted means settled
+
     def confirm_payee(self, institution_id: str, account_number: str, holder_name: str):
         result, reason, name = self._exchange.confirm_payee(
             institution_id, account_number, holder_name

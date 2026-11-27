@@ -75,6 +75,9 @@ CREATE TABLE IF NOT EXISTS payout (
     -- Set when instant was declined on a close match (ADR-5): the name the
     -- receiving bank has on file, shown to the merchant.
     payee_name_on_file  TEXT,
+    -- Set when an instant payout goes out on EFT instead, so the merchant is
+    -- told why (e.g. bank_not_on_rtr, rtr_rail_availability, rtr_attempt_dead).
+    fallback_reason     TEXT,
     created_at       TEXT NOT NULL,
     updated_at       TEXT NOT NULL,
     UNIQUE (merchant_id, idempotency_key)
@@ -96,6 +99,10 @@ CREATE TABLE IF NOT EXISTS rail_attempt (
     timed_out_at       TEXT,
     next_inquiry_at    TEXT,
     inquiries_counted  INTEGER NOT NULL DEFAULT 0,
+    -- Set on `accepted`: the latest the rail promises to settle it (RTR: at
+    -- once; EFT: end of the last settlement business day). Reconciliation's
+    -- guardrail starts here.
+    settles_by         TEXT,
     created_at      TEXT NOT NULL,
     updated_at      TEXT NOT NULL
 );
@@ -146,6 +153,8 @@ CREATE TABLE IF NOT EXISTS outbox (
     id          INTEGER PRIMARY KEY,
     kind        TEXT NOT NULL CHECK (kind IN ('send_payout')),
     payout_id   TEXT NOT NULL REFERENCES payout (id),
+    -- NULL: choose the rail when sending (instant). 'eft': standard or fallback.
+    rail        TEXT CHECK (rail IN ('rtr', 'eft')),
     due_at      TEXT NOT NULL,
     done_at     TEXT
 );
@@ -155,7 +164,8 @@ CREATE INDEX IF NOT EXISTS outbox_due ON outbox (done_at, due_at);
 -- when ops closes it. Opening one never moves money.
 CREATE TABLE IF NOT EXISTS ops_case (
     id           INTEGER PRIMARY KEY,
-    kind         TEXT NOT NULL CHECK (kind IN ('payee_no_match_new_account')),
+    kind         TEXT NOT NULL CHECK (kind IN ('payee_no_match_new_account',
+                     'engineering_alert')),
     merchant_id  TEXT NOT NULL REFERENCES merchant (id),
     payout_id    TEXT REFERENCES payout (id),
     detail       TEXT,

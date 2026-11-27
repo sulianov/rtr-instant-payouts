@@ -22,7 +22,7 @@ from app.rails.base import RailAdapter
 class PayoutRequest(BaseModel):
     # StrictInt: 10.5 or "1000" are rejected, never coerced. Integer cents only.
     amount_cents: StrictInt = Field(gt=0)
-    speed: Literal["instant"] = "instant"  # "standard" arrives with the EFT rail
+    speed: Literal["instant", "standard"] = "instant"
 
 
 def create_app(

@@ -15,6 +15,42 @@ How this project was built with AI: what each tool did, where it was right, and 
 
 ---
 
+### 2026-11-26 (later) — EFT fallback and standard payouts
+
+- **Tool:** Claude Code (desktop and Remote Control)
+- **Built:**
+  - A business-day calendar: weekends, holidays from the scenario (a placeholder list, to confirm against Payments Canada's calendar) and a daily cutoff (21:00 UTC, a placeholder).
+  - The EFT batch rail behind the same adapter interface:
+    - one file per business day, with settlement 1–3 business days later, random per item but repeatable
+    - no dedup, so a resend would settle twice
+  - Two new adapter methods keep EFT out of the orchestrator: `accepts_at` (when the rail next takes a payment) and `settles_by` (its settlement promise).
+  - Orchestrator fallback by reject class:
+    - `rail_availability` → EFT
+    - `message` → EFT plus an engineering alert
+    - proven-dead RTR attempt → EFT
+    - bank not on RTR → EFT
+    - `account` and `fraud` → release
+    The ledger hold doesn't move, and the merchant sees `fallback_reason` and `arrives_by`.
+  - Standard payouts: straight to EFT, limited by `available` with no holdback. Only `no_match` declines them.
+  - Reconciliation's guardrail now counts from the rail's own promise. RTR gets 1 hour after acceptance; EFT gets the end of its last settlement business day.
+  - Demo: m3, declined instant, takes a standard payout. It goes out at the cutoff, arrives by Mon Nov 30, and is reconciled after settlement.
+  - The invariant test covers both rails, both speeds, and 8 simulated days.
+  - 164 tests.
+- **Decisions (SCOPE §12 item 9):**
+  - An EFT payout is `paid` when its file is accepted.
+  - A proven-dead RTR attempt falls back to EFT; it doesn't release.
+  - Standard payouts are built now.
+  - EFT returns are deferred and listed as open.
+- **AI got right:**
+  - The invariant test found a real bug the unit tests missed. A worker that first ran a few minutes after the cutoff rescheduled the EFT item to the next day, every day, so the payout never left. Fixed: an item queued for its window is sent once due, and a late file goes in the bank's next cycle. Regression test added.
+  - A planted bug (falling back to EFT before an RTR attempt is proven dead) was caught as one payout settled on both rails.
+- **AI got wrong / I corrected:**
+- **Open:**
+  - The hosted app has no background worker yet, so EFT payouts there wait for a worker run; this belongs in deploy prep.
+  - EFT returns.
+  - The fraud block, and "needs re-verification" after account rejects.
+- **Time:** _fill in_
+
 ### 2026-11-26 — ADR-5 (decision and code), status inquiry and the "not found" rule
 
 - **Tool:** Claude Code (desktop and Remote Control)

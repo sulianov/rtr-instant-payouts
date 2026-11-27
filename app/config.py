@@ -19,11 +19,20 @@ class HoldbackConfig:
 
 @dataclass(frozen=True)
 class ReconConfig:
-    """Reconciliation guardrail per rail: how long a payout may go unmatched
-    before it becomes a break. RTR: within 1 hour (SCOPE §12). EFT's rule
-    (end of the business day its file arrives) arrives with the EFT rail."""
+    """Reconciliation guardrail per rail: how long after the rail's own promise
+    (`settles_by` on the attempt) a payout may stay unmatched before it
+    becomes a break (SCOPE §12).
 
-    guardrails: dict[str, timedelta] = field(default_factory=lambda: {"rtr": timedelta(hours=1)})
+    RTR promises settlement at once, so its guardrail is 1 hour after
+    acceptance. EFT promises the end of its last settlement business day,
+    which is already "end of the business day its file arrives", so no slack.
+    An attempt stuck without a final status gets the same slack after its
+    last status change.
+    """
+
+    guardrails: dict[str, timedelta] = field(
+        default_factory=lambda: {"rtr": timedelta(hours=1), "eft": timedelta(0)}
+    )
 
 
 @dataclass(frozen=True)

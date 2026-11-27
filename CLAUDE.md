@@ -93,6 +93,11 @@ rtr-instant-payouts/
 - Fault injection is set per scenario in `scenarios/*.yaml`, never hard-coded. This includes `dedupe_e2e` (off means a duplicate `pacs.008` settles again), `finality_window_s` (`null` = unknown; the emulator never settles past it) and a late-settlement fault (settles after a "not found", inside the window).
 - The orchestrator gets the finality window only from the adapter interface, never from emulator internals.
 - `eft_batch` is the fallback rail. It runs on business days only and settles in 1–3 business days (simulated clock).
+- EFT payouts (SCOPE §12 item 9):
+  - An EFT attempt is submitted at the next business-day cutoff and is `accepted` (payout `paid`) when the file is accepted. It settles 1–3 business days later, and reconciliation confirms it.
+  - `speed=standard` goes straight to EFT, limited by `available` with no holdback. Only `no_match` declines it.
+  - A proven-dead RTR attempt falls back to EFT; it never releases.
+  - EFT returns are not built yet.
 
 ## Testing
 

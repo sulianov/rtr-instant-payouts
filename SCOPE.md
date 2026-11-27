@@ -284,10 +284,18 @@ The note and who to send it to are per target; see `targets/<company>.md`.
    - The dashboard shows the loss rate (write-offs ÷ instant payout volume), the number behind the Risk vs Product holdback trade-off.
 8. **ADR-5: what a confirmation-of-payee result does. Decided Nov 26.** The answer depends on the name result and on whether the bank account is **established**: at least one earlier payout to it succeeded and was never disputed (evidence-based, chosen over time-based, which would overlap with cooling-off). `match` → instant allowed. `close_match` or `unavailable` → instant allowed on an established account (the warn surfaces to ops); declined on a new account, with the reason and the name on file shown to the merchant, who can take a standard payout. `no_match` → declined; on a new account it also raises an ops flag. Cooling-off (no instant for a set time after a bank-account change) stays a separate eligibility rule: confirmation of payee checks whose account it is, cooling-off checks when it changed.
 
+9. **EFT: fallback and standard payouts. Decided Nov 26.**
+   - **When an EFT payout counts as `paid`:** when the batch file is accepted at the business-day cutoff, because that's when the money is committed. The merchant is told when it should arrive. Reconciliation confirms the settlement 1–3 business days later.
+   - **Proven-dead RTR attempts:** a "not found" after the finality window falls back to EFT as a new attempt, like a `rail_availability` reject. It doesn't release the funds: nothing is wrong with the merchant's account, and they asked to be paid.
+   - **Standard payouts are built with EFT:** `speed=standard` goes straight to EFT, limited by `available` with no instant holdback.
+     - Confirmation of payee still runs. Only `no_match` declines a standard payout, because a name mismatch is a takeover signal whatever the speed. Warns don't block standard payouts, which is how ADR-5's "take a standard payout" works.
+   - **EFT returns are deferred:** an item the receiving bank rejects days after `paid`, for example a closed account. They need a path out of `paid` and a state-machine decision. Open below.
+
 **Dependency to track (risk register, ADR-3)**
 - Confirm RTR's duplicate-detection and finality rules (which ID, what time window) with Payments Canada or the participant bank. Until confirmed, design as if neither exists.
 
 **Open (decide the week of Dec 7)**
+- EFT returns (rejected after `paid`): what state the payout moves to, how the money comes back in the ledger, and what the merchant is told.
 - How reviewers see the code when you submit. Options: a public repo created at submission time, a zip, or the hosted demo plus a code walkthrough in the Loom.
 - ~~Whether `targets/` ships with the repo~~ Decided Nov 24: it stays out of git; the repo is company-neutral.
 

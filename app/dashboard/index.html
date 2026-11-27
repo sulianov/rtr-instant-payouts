@@ -85,6 +85,8 @@ async function refresh() {
     ["Payouts", total],
     ["Reconciled", byStatus.reconciled || 0],
     ["Paid out over RTR", dollars(s.paid_out_cents)],
+    ["Paid out over EFT", dollars(s.paid_out_eft_cents)],
+    ["Instant → EFT fallbacks", s.instant_fell_back_to_eft],
     ["Open breaks", s.open_breaks.length, s.open_breaks.length ? "bad" : "ok"],
     ["Open ops cases", s.open_ops_cases, s.open_ops_cases ? "bad" : "ok"],
     ["Ledger balanced", s.ledger_balanced ? "Yes" : "NO", s.ledger_balanced ? "ok" : "bad"],

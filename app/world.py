@@ -18,6 +18,8 @@ from app.config import HoldbackConfig, ReconConfig
 from app.ledger import ledger
 from app.payouts import service
 from app.rails.base import RailAdapter
+from app.rails.eft_batch.adapter import EftBatchAdapter
+from app.rails.eft_batch.bank import EftBank, EftConfig
 from app.rails.rtr_emulator.adapter import RtrEmulatorAdapter
 from app.rails.rtr_emulator.config import EmulatorConfig
 from app.rails.rtr_emulator.exchange import Exchange
@@ -32,19 +34,22 @@ class World:
     conn: sqlite3.Connection
     clock: Clock
     exchange: Exchange
+    eft_bank: EftBank
     rails: dict[str, RailAdapter]
     scenario: dict
     holdback: HoldbackConfig
     recon: ReconConfig
 
-    def request_payout(self, merchant_id: str, amount_cents: int, key: str) -> dict:
+    def request_payout(
+        self, merchant_id: str, amount_cents: int, key: str, speed: str = "instant"
+    ) -> dict:
         return service.request_payout(
             self.conn,
             self.clock,
             self.rails,
             merchant_id=merchant_id,
             amount_cents=amount_cents,
-            speed="instant",
+            speed=speed,
             idempotency_key=key,
             holdback=self.holdback,
         ).body
@@ -63,14 +68,16 @@ def build_world(
     emulator = EmulatorConfig.from_dict(scenario.get("emulator", {}))
     exchange = Exchange(emulator, clock)
     # The finality window reaches the adapter as rail config, not from the exchange.
+    eft_bank = EftBank(EftConfig.from_dict(scenario.get("eft")), clock)
     rails: dict[str, RailAdapter] = {
-        "rtr": RtrEmulatorAdapter(exchange, clock, emulator.finality_window)
+        "rtr": RtrEmulatorAdapter(exchange, clock, emulator.finality_window),
+        "eft": EftBatchAdapter(eft_bank, clock),
     }
 
     conn = db.connect(db_path)
     db.init_schema(conn)
     seed_merchants(conn, clock, scenario.get("merchants", []))
-    return World(conn, clock, exchange, rails, scenario, HoldbackConfig(), ReconConfig())
+    return World(conn, clock, exchange, eft_bank, rails, scenario, HoldbackConfig(), ReconConfig())
 
 
 def seed_merchants(conn: sqlite3.Connection, clock: Clock, merchants: list[dict]) -> None:

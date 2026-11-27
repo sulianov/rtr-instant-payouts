@@ -58,6 +58,12 @@ class FakeRail:
     def is_reachable(self, institution_id: str) -> bool:
         return institution_id not in self.unreachable
 
+    def accepts_at(self, now: datetime) -> datetime:
+        return now
+
+    def settles_by(self, accepted_at: datetime) -> datetime:
+        return accepted_at
+
     def confirm_payee(self, institution_id: str, account_number: str, holder_name: str):
         name = "Name On File Co" if self.payee is PayeeMatch.CLOSE_MATCH else None
         return PayeeCheck(self.payee, name_on_file=name)

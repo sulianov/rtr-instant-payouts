@@ -31,8 +31,15 @@ Worker (`run_once`), deterministic, driven by the clock:
                                        the budget is spent → `in_review`
      The payment itself is never resent.
 
-Still to come: EFT fallback and the fraud block (every reject and every dead
-attempt releases for now).
+Rails (SCOPE §12 item 9): instant picks RTR when the bank is reachable,
+otherwise EFT. Standard goes straight to EFT. EFT takes payments only at the
+business-day cutoff (`accepts_at`), so its outbox item waits until then. A
+fallback to EFT is a new attempt; the ledger hold doesn't move:
+  RTR reject, rail_availability   → EFT
+  RTR reject, message             → EFT + engineering alert
+  RTR attempt proven dead         → EFT
+  reject, account or fraud        → release (no fallback; the fraud block
+                                    comes next)
 """
 
 from __future__ import annotations
@@ -56,6 +63,7 @@ from app.rails.base import (
     PayeeCheck,
     PayeeMatch,
     RailAdapter,
+    RejectClass,
     SubmitOutcome,
     SubmitStatus,
 )
@@ -104,13 +112,16 @@ def request_payout(
     if not conn.execute("SELECT 1 FROM merchant WHERE id = ?", (merchant_id,)).fetchone():
         raise MerchantNotFound(f"no merchant {merchant_id}")
     account = _bank_account(conn, merchant_id)
-    payee = (
-        rails["rtr"].confirm_payee(
-            account["institution_id"], account["account_number"], account["holder_name"]
+    payee = None
+    if account:
+        # Confirmation of payee is an RTR service, used for every speed.
+        payee = (
+            rails["rtr"].confirm_payee(
+                account["institution_id"], account["account_number"], account["holder_name"]
+            )
+            if "rtr" in rails
+            else PayeeCheck(PayeeMatch.UNAVAILABLE)
         )
-        if account
-        else None
-    )
 
     with transaction(conn):
         # Re-check inside the lock: another request with this key may have
@@ -139,8 +150,9 @@ def request_payout(
         states.record_initial(conn, clock, "payout", payout_id, "requested")
 
         failures = _run_checks(
-            conn, clock, payout_id, merchant_id, account, amount_cents, payee, holdback
-        )
+            conn, clock, rails, payout_id, merchant_id, account, amount_cents, speed, payee,
+            holdback,
+        )  # fmt: skip
         if failures:
             states.transition(
                 conn, clock, "payout", payout_id, "requested", "declined", reason=",".join(failures)
@@ -148,10 +160,10 @@ def request_payout(
         else:
             ledger.hold_for_payout(conn, clock, merchant_id, payout_id, amount_cents)
             states.transition(conn, clock, "payout", payout_id, "requested", "funds_held")
-            conn.execute(
-                "INSERT INTO outbox (kind, payout_id, due_at) VALUES ('send_payout', ?, ?)",
-                (payout_id, now),
-            )
+            if speed == "standard":
+                _schedule_send(conn, clock, rails, payout_id, "eft")
+            else:
+                _schedule_send(conn, clock, rails, payout_id, None)
 
         response = PayoutResponse(201, get_payout(conn, payout_id))
         conn.execute(
@@ -170,7 +182,7 @@ def request_payout(
 
 
 def _run_checks(
-    conn, clock, payout_id, merchant_id, account, amount_cents, payee, holdback
+    conn, clock, rails, payout_id, merchant_id, account, amount_cents, speed, payee, holdback
 ) -> list[str]:
     """Platform checks plus confirmation of payee. Every check writes a row,
     passes included. Returns the reason codes of failed checks."""
@@ -198,7 +210,9 @@ def _run_checks(
         # Platform layer: what that verdict means for this account (ADR-5).
         if payee.result is not PayeeMatch.MATCH:
             established = _is_established(conn, account["id"])
-            if outcome == "warn":
+            if outcome == "warn" and speed == "standard":
+                pass  # warns never block standard: ADR-5's "take a standard payout"
+            elif outcome == "warn":
                 # No proof the name is right: allowed only where the real
                 # merchant has been paid before.
                 if established:
@@ -225,6 +239,19 @@ def _run_checks(
                     (merchant_id, payout_id, payee.reason_code, to_iso(clock.now())),
                 )
 
+    if speed == "standard":
+        if "eft" in rails:
+            record("platform", "standard_rail_available", "pass")
+        else:
+            record("platform", "standard_rail_available", "fail", "no_standard_rail")
+        # No holdback: it is an instant-only cushion (ADR-2).
+        available = ledger.balances(conn, merchant_id)["available"]
+        if amount_cents <= available:
+            record("platform", "within_available", "pass")
+        else:
+            record("platform", "within_available", "fail", "exceeds_available_balance")
+        return failures
+
     eligible = ledger.eligible_for_instant_cents(conn, clock, merchant_id, holdback)
     if amount_cents <= eligible:
         record("platform", "within_instant_eligible", "pass")
@@ -245,41 +272,82 @@ def run_once(
     """Process everything due at clock.now(). Returns the number of items handled."""
     inquiry = inquiry or InquiryConfig()
     handled = _expire_stuck_submissions(conn, clock, inquiry)
-    now = to_iso(clock.now())
-    due = conn.execute(
-        "SELECT id, payout_id FROM outbox WHERE done_at IS NULL AND due_at <= ? ORDER BY id",
-        (now,),
-    ).fetchall()
-    for item in due:
-        _send_payout(conn, clock, rails, item["id"], item["payout_id"], inquiry)
-        handled += 1
+    handled += _send_due(conn, clock, rails, inquiry)
     to_ask = conn.execute(
         "SELECT id FROM rail_attempt WHERE status IN ('timed_out', 'inquiry')"
         " AND next_inquiry_at <= ? ORDER BY next_inquiry_at, id",
-        (now,),
+        (to_iso(clock.now()),),
     ).fetchall()
     for row in to_ask:
         _inquire(conn, clock, rails, row["id"], inquiry)
         handled += 1
+    # An inquiry can decide on a fallback that is due at once: send it now.
+    handled += _send_due(conn, clock, rails, inquiry)
     return handled
 
 
-def _send_payout(conn, clock, rails, outbox_id: int, payout_id: str, inquiry) -> None:
+def _send_due(conn, clock, rails, inquiry) -> int:
+    """Send every outbox item due now. A send can queue another one that is
+    due at once (a fallback to a rail that is open now), so keep going until
+    nothing is due. Each item is marked done before it is sent, so this ends."""
+    now = to_iso(clock.now())
+    handled = 0
+    for _ in range(10_000):
+        item = conn.execute(
+            "SELECT id, payout_id, rail FROM outbox WHERE done_at IS NULL AND due_at <= ?"
+            " ORDER BY due_at, id LIMIT 1",
+            (now,),
+        ).fetchone()
+        if item is None:
+            break
+        _send_payout(conn, clock, rails, item, inquiry)
+        handled += 1
+    return handled
+
+
+def _schedule_send(conn, clock, rails, payout_id: str, rail: str | None) -> None:
+    """Queue a send. A forced rail waits for its next window (EFT: the cutoff)."""
+    now = clock.now()
+    due = rails[rail].accepts_at(now) if rail else now
+    conn.execute(
+        "INSERT INTO outbox (kind, payout_id, rail, due_at) VALUES ('send_payout', ?, ?, ?)",
+        (payout_id, rail, to_iso(due)),
+    )
+
+
+def _send_payout(conn, clock, rails, item, inquiry) -> None:
+    payout_id = item["payout_id"]
     # Step 1: record the attempt and commit BEFORE calling the rail. If the
     # worker dies after this, the attempt is visible as `submitted` and gets
     # expired to `timed_out`; it is never silently resent.
     with transaction(conn):
+        conn.execute(
+            "UPDATE outbox SET done_at = ? WHERE id = ?", (to_iso(clock.now()), item["id"])
+        )
         payout = conn.execute("SELECT * FROM payout WHERE id = ?", (payout_id,)).fetchone()
+        if payout["status"] not in ("funds_held", "paying"):
+            return  # decided meanwhile (e.g. ops): nothing to send
         account = conn.execute(
             "SELECT * FROM bank_account WHERE id = ?", (payout["bank_account_id"],)
         ).fetchone()
-        conn.execute("UPDATE outbox SET done_at = ? WHERE id = ?", (to_iso(clock.now()), outbox_id))
 
-        rail = _choose_rail(rails, account["institution_id"])
+        rail = item["rail"] or _choose_rail(rails, account["institution_id"])
         if rail is None:
-            states.transition(conn, clock, "payout", payout_id, "funds_held", "paying")
+            _to_paying(conn, clock, payout)
             _release(conn, clock, payout, reason="no_rail_available")
             return
+        if item["rail"] is None and rails[rail].accepts_at(clock.now()) > clock.now():
+            # Chosen now, but the rail opens later (EFT: the cutoff). Wait for
+            # it. An item already queued for its rail's window is sent once
+            # due, even if the worker runs late: a late file simply goes in
+            # the bank's next cycle, which is what happens for real.
+            if rail == "eft":
+                # Instant asked for, but the bank isn't on RTR: EFT, and say why.
+                _set_fallback_reason(conn, payout_id, "bank_not_on_rtr")
+            _schedule_send(conn, clock, rails, payout_id, rail)
+            return
+        if item["rail"] is None and rail == "eft":
+            _set_fallback_reason(conn, payout_id, "bank_not_on_rtr")
 
         attempt_id = f"ra_{uuid.uuid4().hex}"
         end_to_end_id = uuid.uuid4().hex  # 32 chars; ISO 20022 allows up to 35
@@ -290,7 +358,7 @@ def _send_payout(conn, clock, rails, outbox_id: int, payout_id: str, inquiry) ->
             (attempt_id, payout_id, rail, end_to_end_id, now, now),
         )
         states.record_initial(conn, clock, "rail_attempt", attempt_id, "submitted")
-        states.transition(conn, clock, "payout", payout_id, "funds_held", "paying")
+        _to_paying(conn, clock, payout)
 
     # Step 2: the network call, outside any database transaction.
     outcome = rails[rail].submit_credit_transfer(
@@ -305,20 +373,16 @@ def _send_payout(conn, clock, rails, outbox_id: int, payout_id: str, inquiry) ->
 
     # Step 3: record what the rail said.
     with transaction(conn):
-        _apply_outcome(conn, clock, payout, attempt_id, rail, outcome, inquiry)
+        _apply_outcome(conn, clock, rails, payout, attempt_id, rail, outcome, inquiry)
 
 
 def _apply_outcome(
-    conn, clock, payout, attempt_id: str, rail: str, outcome: SubmitOutcome, inquiry
+    conn, clock, rails, payout, attempt_id: str, rail: str, outcome: SubmitOutcome, inquiry
 ) -> None:
     payout_id = payout["id"]
     if outcome.status is SubmitStatus.ACCEPTED:
-        states.transition(conn, clock, "rail_attempt", attempt_id, "submitted", "accepted")
         _record_check(conn, clock, payout_id, attempt_id, "rail", "credit_transfer", "pass", None)
-        ledger.mark_payout_paid(
-            conn, clock, payout["merchant_id"], payout_id, payout["amount_cents"], rail=rail
-        )
-        states.transition(conn, clock, "payout", payout_id, "paying", "paid")
+        _mark_paid(conn, clock, rails, payout, attempt_id, rail, "submitted")
     elif outcome.status is SubmitStatus.REJECTED:
         conn.execute(
             "UPDATE rail_attempt SET reject_class = ?, reason_code = ? WHERE id = ?",
@@ -337,8 +401,8 @@ def _apply_outcome(
             conn, clock, payout_id, attempt_id, "rail", "credit_transfer", "fail",
             outcome.reason_code,
         )  # fmt: skip
-        # A reject proves no money moved, so releasing is safe.
-        _release(conn, clock, payout, reason=f"rejected:{outcome.reject_class}")
+        # A reject proves no money moved: falling back or releasing is safe.
+        _after_reject(conn, clock, rails, payout, rail, outcome.reject_class)
     else:
         # Timeout: not a failure. The payout stays `paying`; never resend blind.
         _mark_timed_out(conn, clock, attempt_id, inquiry, reason=None)
@@ -423,11 +487,7 @@ def _apply_inquiry(conn, clock, rails, attempt_id: str, outcome: InquiryOutcome,
 
     if outcome.status is InquiryStatus.ACCEPTED:
         _record_check(conn, clock, payout_id, attempt_id, "rail", "status_inquiry", "pass", None)
-        states.transition(conn, clock, "rail_attempt", attempt_id, "inquiry", "accepted")
-        ledger.mark_payout_paid(
-            conn, clock, payout["merchant_id"], payout_id, payout["amount_cents"], rail=rail
-        )
-        states.transition(conn, clock, "payout", payout_id, "paying", "paid")
+        _mark_paid(conn, clock, rails, payout, attempt_id, rail, "inquiry")
         return
 
     if outcome.status is InquiryStatus.REJECTED:
@@ -443,7 +503,7 @@ def _apply_inquiry(conn, clock, rails, attempt_id: str, outcome: InquiryOutcome,
             conn, clock, "rail_attempt", attempt_id, "inquiry", "rejected",
             reason=outcome.reason_code,
         )  # fmt: skip
-        _release(conn, clock, payout, reason=f"rejected:{outcome.reject_class}")
+        _after_reject(conn, clock, rails, payout, rail, outcome.reject_class)
         return
 
     reason = outcome.reason_code or outcome.status.value
@@ -455,7 +515,8 @@ def _apply_inquiry(conn, clock, rails, attempt_id: str, outcome: InquiryOutcome,
             conn, clock, "rail_attempt", attempt_id, "inquiry", "not_found",
             reason="not_found_past_finality_window",
         )  # fmt: skip
-        _release(conn, clock, payout, reason="attempt_dead")
+        # Proven dead, and nothing is wrong with the account: pay by EFT.
+        _fall_back_to_eft(conn, clock, rails, payout, reason=f"{rail}_attempt_dead")
         return
 
     # Still unsure. Before a known window closes, "not found" is expected and
@@ -473,6 +534,53 @@ def _apply_inquiry(conn, clock, rails, attempt_id: str, outcome: InquiryOutcome,
         states.transition(
             conn, clock, "payout", payout_id, "paying", "in_review", reason="outcome_unknown"
         )
+
+
+def _mark_paid(conn, clock, rails, payout, attempt_id: str, rail: str, from_status: str) -> None:
+    states.transition(conn, clock, "rail_attempt", attempt_id, from_status, "accepted")
+    settles_by = rails[rail].settles_by(clock.now())
+    conn.execute(
+        "UPDATE rail_attempt SET settles_by = ? WHERE id = ?", (to_iso(settles_by), attempt_id)
+    )
+    ledger.mark_payout_paid(
+        conn, clock, payout["merchant_id"], payout["id"], payout["amount_cents"], rail=rail
+    )
+    states.transition(conn, clock, "payout", payout["id"], "paying", "paid")
+
+
+def _after_reject(conn, clock, rails, payout, rail: str, reject_class) -> None:
+    """Act on the reject class only, never the raw code (ADR-3)."""
+    if rail == "rtr" and reject_class in (RejectClass.RAIL_AVAILABILITY, RejectClass.MESSAGE):
+        if reject_class is RejectClass.MESSAGE:
+            # Our message was broken: never resent on RTR; engineering looks.
+            conn.execute(
+                "INSERT INTO ops_case (kind, merchant_id, payout_id, detail, opened_at)"
+                " VALUES ('engineering_alert', ?, ?, 'rtr message reject', ?)",
+                (payout["merchant_id"], payout["id"], to_iso(clock.now())),
+            )
+        _fall_back_to_eft(conn, clock, rails, payout, reason=f"rtr_{reject_class}")
+        return
+    # account: EFT would fail too. fraud: EFT would route around the control.
+    _release(conn, clock, payout, reason=f"rejected:{reject_class}")
+
+
+def _fall_back_to_eft(conn, clock, rails, payout, *, reason: str) -> None:
+    """A new attempt on EFT at its next cutoff. The hold doesn't move."""
+    if "eft" not in rails:
+        _release(conn, clock, payout, reason=f"{reason}:no_fallback_rail")
+        return
+    _set_fallback_reason(conn, payout["id"], reason)
+    _schedule_send(conn, clock, rails, payout["id"], "eft")
+
+
+def _set_fallback_reason(conn, payout_id: str, reason: str) -> None:
+    conn.execute("UPDATE payout SET fallback_reason = ? WHERE id = ?", (reason, payout_id))
+
+
+def _to_paying(conn, clock, payout) -> None:
+    current = conn.execute("SELECT status FROM payout WHERE id = ?", (payout["id"],)).fetchone()
+    if current["status"] == "funds_held":
+        states.transition(conn, clock, "payout", payout["id"], "funds_held", "paying")
 
 
 def _release(conn, clock, payout, *, reason: str) -> None:
@@ -501,7 +609,7 @@ def get_payout(conn: sqlite3.Connection, payout_id: str) -> dict | None:
         " WHERE payout_id = ? ORDER BY id",
         (payout_id,),
     ).fetchall()
-    return {
+    body = {
         "id": row["id"],
         "merchant_id": row["merchant_id"],
         "amount_cents": row["amount_cents"],
@@ -509,8 +617,22 @@ def get_payout(conn: sqlite3.Connection, payout_id: str) -> dict | None:
         "status": row["status"],
         "created_at": row["created_at"],
         "checks": [dict(c) for c in checks],
-        **({"payee_name_on_file": row["payee_name_on_file"]} if row["payee_name_on_file"] else {}),
     }
+    if row["payee_name_on_file"]:
+        body["payee_name_on_file"] = row["payee_name_on_file"]
+    if row["fallback_reason"]:
+        body["fallback_reason"] = row["fallback_reason"]
+    eft = conn.execute(
+        "SELECT settles_by FROM rail_attempt WHERE payout_id = ? AND rail = 'eft'"
+        " AND status = 'accepted'",
+        (payout_id,),
+    ).fetchone()
+    if eft:
+        # EFT: the merchant is told the last day it can land. settles_by is
+        # the first moment after that day, so step back into it.
+        last_moment = datetime.fromisoformat(eft["settles_by"]) - timedelta(microseconds=1)
+        body["arrives_by"] = last_moment.date().isoformat()
+    return body
 
 
 # --- Helpers -----------------------------------------------------------------

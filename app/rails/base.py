@@ -94,6 +94,16 @@ class RailAdapter(Protocol):
 
     def is_reachable(self, institution_id: str) -> bool: ...
 
+    def accepts_at(self, now: datetime) -> datetime:
+        """When the rail next takes a payment: `now` for RTR (24/7), the next
+        business-day cutoff for EFT."""
+        ...
+
+    def settles_by(self, accepted_at: datetime) -> datetime:
+        """The latest an accepted payment settles, as the rail promises it.
+        Reconciliation's guardrail starts from here."""
+        ...
+
     def confirm_payee(
         self, institution_id: str, account_number: str, holder_name: str
     ) -> PayeeCheck: ...

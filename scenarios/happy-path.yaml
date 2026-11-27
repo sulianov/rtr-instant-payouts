@@ -43,6 +43,31 @@ emulator:
     late_settlement_rate: 0.0
     late_settlement_delay_s: 0
 
+# The EFT fallback and standard-payout rail: one batch file per business day.
+eft:
+  settle_min_business_days: 1
+  settle_max_business_days: 3
+  seed: 1
+  calendar:
+    cutoff_utc: "21:00"  # placeholder, about 4 pm Eastern
+    # Placeholder list of federal statutory holidays, observed dates. To
+    # confirm against Payments Canada's published calendar (payments.ca).
+    holidays:
+      - 2026-12-25
+      - 2026-12-28  # Boxing Day, observed
+      - 2027-01-01
+      - 2027-03-26  # Good Friday
+      - 2027-03-29  # Easter Monday
+      - 2027-05-24
+      - 2027-07-01
+      - 2027-08-02
+      - 2027-09-06
+      - 2027-09-30
+      - 2027-10-11
+      - 2027-11-11
+      - 2027-12-27  # Christmas Day, observed
+      - 2027-12-28  # Boxing Day, observed
+
 # Platform side: merchants, their payout bank accounts and recent sales.
 # The emulator's `accounts` above are the receiving banks' side of the same
 # accounts.
@@ -62,8 +87,10 @@ merchants:
     bank_account: {institution_id: "951", number: "2000001", holder_name: "Prairie Tea House"}
     sales_cents: 40000
 
-# What `make demo` does: one instant payout per line, in order.
+# What `make demo` does: one payout per line, in order (instant unless stated).
 demo_payouts:
   - {merchant_id: m1, amount_cents: 5000}
   - {merchant_id: m2, amount_cents: 120000}
   - {merchant_id: m3, amount_cents: 10000}
+  # m3 was declined instant above, so it takes a standard payout over EFT.
+  - {merchant_id: m3, amount_cents: 10000, speed: standard}

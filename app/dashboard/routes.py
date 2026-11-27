@@ -44,6 +44,10 @@ def summary(world: World) -> dict:
         ).fetchone()[0],
         "recent_payouts": [dict(row) for row in recent],
         "paid_out_cents": ledger.balance(conn, None, "rtr_settlement"),
+        "paid_out_eft_cents": ledger.balance(conn, None, "eft_settlement"),
+        "instant_fell_back_to_eft": conn.execute(
+            "SELECT count(*) FROM payout WHERE fallback_reason IS NOT NULL"
+        ).fetchone()[0],
         "ledger_balanced": not ledger.unbalanced_txns(conn),
         "rtr_reachable": sum(world.exchange.is_reachable(i.id) for i in institutions),
         "rtr_participants": len(institutions),

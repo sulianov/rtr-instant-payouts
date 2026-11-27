@@ -26,6 +26,7 @@ from __future__ import annotations
 import sqlite3
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from app.clock import Clock, to_iso
 from app.config import ReconConfig
@@ -55,13 +56,18 @@ def reconcile(
     for rail_name, rail in rails.items():
         # The report is fetched before the transaction: no rail call holds the lock.
         report = rail.settlement_report(now)
-        cutoff = to_iso(now - config.guardrails[rail_name])
+        slack = config.guardrails[rail_name]
         with transaction(conn):
-            _reconcile_rail(conn, clock, rail_name, report, cutoff, result)
+            _reconcile_rail(conn, clock, rail_name, report, slack, result)
     return result
 
 
-def _reconcile_rail(conn, clock, rail: str, report: list[SettlementLine], cutoff, result) -> None:
+def _reconcile_rail(conn, clock, rail: str, report: list[SettlementLine], slack, result) -> None:
+    now = clock.now()
+
+    def overdue(since: str) -> bool:
+        return datetime.fromisoformat(since) + slack <= now
+
     settled: dict[str, list[SettlementLine]] = defaultdict(list)
     for line in report:
         settled[line.end_to_end_id].append(line)
@@ -69,7 +75,7 @@ def _reconcile_rail(conn, clock, rail: str, report: list[SettlementLine], cutoff
     attempts = {
         row["end_to_end_id"]: row
         for row in conn.execute(
-            "SELECT a.id, a.payout_id, a.end_to_end_id, a.status, a.updated_at,"
+            "SELECT a.id, a.payout_id, a.end_to_end_id, a.status, a.updated_at, a.settles_by,"
             " p.status AS payout_status, p.amount_cents"
             " FROM rail_attempt a JOIN payout p ON p.id = a.payout_id WHERE a.rail = ?",
             (rail,),
@@ -121,7 +127,7 @@ def _reconcile_rail(conn, clock, rail: str, report: list[SettlementLine], cutoff
     for e2e, attempt in attempts.items():
         payout_id = attempt["payout_id"]
         if attempt["status"] in LIVE_ATTEMPT:
-            if attempt["updated_at"] <= cutoff:
+            if overdue(attempt["updated_at"]):
                 open_break("stuck", e2e, payout_id, f"attempt {attempt['status']}")
             continue
         if attempt["status"] != "accepted":
@@ -129,7 +135,7 @@ def _reconcile_rail(conn, clock, rail: str, report: list[SettlementLine], cutoff
 
         lines = settled.get(e2e)
         if not lines:
-            if attempt["updated_at"] <= cutoff:
+            if overdue(attempt["settles_by"] or attempt["updated_at"]):
                 open_break("missing_at_rail", e2e, payout_id, "paid by us, not settled by rail")
             continue  # inside the guardrail: not matched yet, not a break yet
 
