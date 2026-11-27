@@ -288,3 +288,85 @@ def test_a_late_worker_still_sends_the_eft_file(conn, batch):
     assert body["arrives_by"] == "2026-12-02"
     [item] = bank.items
     assert item.settles_at.date() <= date(2026, 12, 2)
+
+
+# --- Fraud block -------------------------------------------------------------------
+
+
+def fraud_case_id(conn):
+    return conn.execute("SELECT id FROM ops_case WHERE kind = 'fraud_reject'").fetchone()[0]
+
+
+def test_fraud_reject_opens_a_case_and_blocks_instant(api, conn, clock, rails, rtr, eft):
+    rtr.outcomes.append(reject(RejectClass.FRAUD, "FRAD"))
+    first = pay(api, amount_cents=1_000, key="k1")["id"]
+    service.run_once(conn, clock, rails)
+    assert payout(conn, first)["status"] == "released"
+    assert ops_cases(conn) == ["fraud_reject"]
+
+    blocked = pay(api, amount_cents=1_000, key="k2")
+    assert blocked["status"] == "declined"
+    assert ("platform", "instant_not_blocked", "fail", "fraud_block") in [
+        (c["layer"], c["check_name"], c["outcome"], c["reason_code"]) for c in blocked["checks"]
+    ]
+    # Standard payouts continue: slower, so lower risk.
+    assert pay(api, amount_cents=1_000, key="k3", speed="standard")["status"] == "funds_held"
+    assert len(rtr.sent) == 1  # nothing else went near RTR
+
+
+def test_fraud_reject_found_by_inquiry_also_blocks(api, conn, clock, rails, rtr):
+    from app.rails.base import InquiryOutcome, InquiryStatus
+
+    rtr.outcomes.append(TIMEOUT)
+    rtr.inquiry_answers.append(InquiryOutcome(InquiryStatus.REJECTED, RejectClass.FRAUD, "FRAD"))
+    payout_id = pay(api, key="k1")["id"]
+    service.run_once(conn, clock, rails)
+    clock.advance(seconds=30)
+    service.run_once(conn, clock, rails)
+    assert payout(conn, payout_id)["status"] == "released"
+    assert pay(api, amount_cents=1_000, key="k2")["status"] == "declined"
+
+
+def test_only_ops_clears_the_block_and_only_with_a_reason(api, conn, clock, rails, rtr):
+    rtr.outcomes.append(reject(RejectClass.FRAUD, "FRAD"))
+    pay(api, amount_cents=1_000, key="k1")
+    service.run_once(conn, clock, rails)
+    case_id = fraud_case_id(conn)
+
+    assert api.get("/ops/cases").json()[0]["kind"] == "fraud_reject"
+    assert api.post(f"/ops/cases/{case_id}/clear", json={"reason": ""}).status_code == 422
+    cleared = api.post(f"/ops/cases/{case_id}/clear", json={"reason": "merchant verified by phone"})
+    assert cleared.status_code == 200
+    assert cleared.json()["cleared_reason"] == "merchant verified by phone"
+    assert api.post(f"/ops/cases/{case_id}/clear", json={"reason": "again"}).status_code == 409
+    assert api.post("/ops/cases/999/clear", json={"reason": "x"}).status_code == 404
+    assert api.get("/ops/cases").json() == []
+
+    # The block was derived from the open case, so instant works again.
+    assert pay(api, amount_cents=1_000, key="k2")["status"] == "funds_held"
+
+
+def test_clearing_a_case_never_moves_money(api, conn, clock, rails, rtr):
+    rtr.outcomes.append(reject(RejectClass.FRAUD, "FRAD"))
+    pay(api, amount_cents=1_000, key="k1")
+    service.run_once(conn, clock, rails)
+    entries = conn.execute("SELECT count(*) FROM ledger_entry").fetchone()[0]
+    service.clear_ops_case(conn, clock, fraud_case_id(conn), "false positive")
+    assert conn.execute("SELECT count(*) FROM ledger_entry").fetchone()[0] == entries
+
+
+def test_a_fraud_block_is_per_merchant(api, conn, clock, rails, rtr):
+    with transaction(conn):
+        ledger.create_merchant(conn, clock, "m2", "North Shore Bikes")
+        service.add_bank_account(
+            conn, clock, merchant_id="m2", institution_id="901", account_number="2",
+            holder_name="North Shore Bikes",
+        )  # fmt: skip
+        ledger.record_sale(conn, clock, "m2", 10_000)
+    rtr.outcomes.append(reject(RejectClass.FRAUD, "FRAD"))
+    pay(api, amount_cents=1_000, key="k1")
+    service.run_once(conn, clock, rails)
+    other = api.post(
+        "/merchants/m2/payouts", json={"amount_cents": 1_000}, headers={"Idempotency-Key": "k"}
+    ).json()
+    assert other["status"] == "funds_held"

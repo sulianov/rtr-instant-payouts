@@ -15,6 +15,24 @@ How this project was built with AI: what each tool did, where it was right, and 
 
 ---
 
+### 2026-11-27 — Fraud block
+
+- **Tool:** Claude Code (desktop and Remote Control)
+- **Built:**
+  - A `fraud` reject now does three things, on the first answer or after an inquiry:
+    - releases the funds
+    - opens a `fraud_reject` ops case
+    - blocks instant payouts for that merchant while the case is open; standard payouts continue
+  - The block is derived from the open case, not stored as a separate flag, so there's one source of truth.
+  - Every instant request records an `instant_not_blocked` check row, passes included.
+  - Ops action: `POST /ops/cases/{id}/clear` with a required reason. Clearing twice is a 409. Clearing never moves money. No auth in the sandbox; a real one needs an authenticated, audited operator.
+  - The dashboard lists open ops cases.
+  - 169 tests. A planted bug (the block check switched off) fails two of them.
+- **AI got right:**
+- **AI got wrong / I corrected:**
+- **Open:** "needs re-verification" after an `account` reject; EFT returns; a scenario per fault for the Loom; the GitHub repo; cloud deploy (later).
+- **Time:** _fill in_
+
 ### 2026-11-26 (later) — EFT fallback and standard payouts
 
 - **Tool:** Claude Code (desktop and Remote Control)

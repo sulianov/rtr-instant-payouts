@@ -19,6 +19,10 @@ from app.payouts import service
 from app.rails.base import RailAdapter
 
 
+class ClearCaseRequest(BaseModel):
+    reason: str = Field(min_length=1)
+
+
 class PayoutRequest(BaseModel):
     # StrictInt: 10.5 or "1000" are rejected, never coerced. Integer cents only.
     amount_cents: StrictInt = Field(gt=0)
@@ -56,6 +60,19 @@ def create_app(
         except service.PayoutError as error:
             raise HTTPException(error.status_code, str(error)) from error
         return JSONResponse(result.body, status_code=result.status_code)
+
+    @app.get("/ops/cases")
+    async def list_ops_cases():
+        return service.open_ops_cases(conn)
+
+    @app.post("/ops/cases/{case_id}/clear")
+    async def clear_ops_case(case_id: int, request: ClearCaseRequest):
+        # Sandbox: no auth. A real ops action would need an authenticated,
+        # audited operator.
+        try:
+            return service.clear_ops_case(conn, clock, case_id, request.reason)
+        except service.PayoutError as error:
+            raise HTTPException(error.status_code, str(error)) from error
 
     @app.get("/payouts/{payout_id}")
     async def read_payout(payout_id: str):

@@ -38,8 +38,10 @@ fallback to EFT is a new attempt; the ledger hold doesn't move:
   RTR reject, rail_availability   → EFT
   RTR reject, message             → EFT + engineering alert
   RTR attempt proven dead         → EFT
-  reject, account or fraud        → release (no fallback; the fraud block
-                                    comes next)
+  reject, account                 → release (no fallback: EFT would fail too)
+  reject, fraud                   → release, open a `fraud_reject` ops case;
+                                    instant is blocked for the merchant until
+                                    ops clears it (standard continues)
 """
 
 from __future__ import annotations
@@ -81,6 +83,10 @@ class IdempotencyConflict(PayoutError):
 
 class MerchantNotFound(PayoutError):
     status_code = 404
+
+
+class OpsCaseError(PayoutError):
+    status_code = 409
 
 
 @dataclass(frozen=True)
@@ -233,11 +239,10 @@ def _run_checks(
                 # A name that doesn't match on a new account: the strongest
                 # takeover signal. Declined above; a human looks at it too.
                 record("platform", "established_bank_account", "fail", "no_match_new_account")
-                conn.execute(
-                    "INSERT INTO ops_case (kind, merchant_id, payout_id, detail, opened_at)"
-                    " VALUES ('payee_no_match_new_account', ?, ?, ?, ?)",
-                    (merchant_id, payout_id, payee.reason_code, to_iso(clock.now())),
-                )
+                _open_ops_case(
+                    conn, clock, "payee_no_match_new_account", merchant_id, payout_id,
+                    payee.reason_code,
+                )  # fmt: skip
 
     if speed == "standard":
         if "eft" in rails:
@@ -251,6 +256,11 @@ def _run_checks(
         else:
             record("platform", "within_available", "fail", "exceeds_available_balance")
         return failures
+
+    if _instant_blocked(conn, merchant_id):
+        record("platform", "instant_not_blocked", "fail", "fraud_block")
+    else:
+        record("platform", "instant_not_blocked", "pass")
 
     eligible = ledger.eligible_for_instant_cents(conn, clock, merchant_id, holdback)
     if amount_cents <= eligible:
@@ -553,15 +563,18 @@ def _after_reject(conn, clock, rails, payout, rail: str, reject_class) -> None:
     if rail == "rtr" and reject_class in (RejectClass.RAIL_AVAILABILITY, RejectClass.MESSAGE):
         if reject_class is RejectClass.MESSAGE:
             # Our message was broken: never resent on RTR; engineering looks.
-            conn.execute(
-                "INSERT INTO ops_case (kind, merchant_id, payout_id, detail, opened_at)"
-                " VALUES ('engineering_alert', ?, ?, 'rtr message reject', ?)",
-                (payout["merchant_id"], payout["id"], to_iso(clock.now())),
-            )
+            _open_ops_case(
+                conn, clock, "engineering_alert", payout["merchant_id"], payout["id"],
+                "rtr message reject",
+            )  # fmt: skip
         _fall_back_to_eft(conn, clock, rails, payout, reason=f"rtr_{reject_class}")
         return
     # account: EFT would fail too. fraud: EFT would route around the control.
     _release(conn, clock, payout, reason=f"rejected:{reject_class}")
+    if reject_class is RejectClass.FRAUD:
+        # The central fraud score refused it: a human looks, and instant stays
+        # blocked for this merchant until they clear it.
+        _open_ops_case(conn, clock, "fraud_reject", payout["merchant_id"], payout["id"], rail)
 
 
 def _fall_back_to_eft(conn, clock, rails, payout, *, reason: str) -> None:
@@ -571,6 +584,14 @@ def _fall_back_to_eft(conn, clock, rails, payout, *, reason: str) -> None:
         return
     _set_fallback_reason(conn, payout["id"], reason)
     _schedule_send(conn, clock, rails, payout["id"], "eft")
+
+
+def _open_ops_case(conn, clock, kind: str, merchant_id: str, payout_id, detail) -> None:
+    conn.execute(
+        "INSERT INTO ops_case (kind, merchant_id, payout_id, detail, opened_at)"
+        " VALUES (?, ?, ?, ?, ?)",
+        (kind, merchant_id, payout_id, detail, to_iso(clock.now())),
+    )
 
 
 def _set_fallback_reason(conn, payout_id: str, reason: str) -> None:
@@ -595,6 +616,36 @@ def _choose_rail(rails: dict[str, RailAdapter], institution_id: str) -> str | No
     if "eft" in rails:
         return "eft"
     return None
+
+
+# --- Ops actions ---------------------------------------------------------------
+
+
+def clear_ops_case(conn: sqlite3.Connection, clock: Clock, case_id: int, reason: str) -> dict:
+    """An ops action: close a case, with a reason. Clearing a `fraud_reject`
+    case lifts the instant block. Never moves money."""
+    reason = (reason or "").strip()
+    if not reason:
+        raise PayoutError("a reason is required to clear an ops case")
+    with transaction(conn):
+        case = conn.execute("SELECT * FROM ops_case WHERE id = ?", (case_id,)).fetchone()
+        if case is None:
+            raise MerchantNotFound(f"no ops case {case_id}")
+        if case["cleared_at"] is not None:
+            raise OpsCaseError(f"ops case {case_id} is already cleared")
+        conn.execute(
+            "UPDATE ops_case SET cleared_at = ?, cleared_reason = ? WHERE id = ?",
+            (to_iso(clock.now()), reason, case_id),
+        )
+    return dict(conn.execute("SELECT * FROM ops_case WHERE id = ?", (case_id,)).fetchone())
+
+
+def open_ops_cases(conn: sqlite3.Connection) -> list[dict]:
+    rows = conn.execute(
+        "SELECT id, kind, merchant_id, payout_id, detail, opened_at FROM ops_case"
+        " WHERE cleared_at IS NULL ORDER BY opened_at, id"
+    )
+    return [dict(r) for r in rows]
 
 
 # --- Reads -------------------------------------------------------------------
@@ -655,6 +706,18 @@ def _hash_request(**fields) -> str:
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
 
 
+def _instant_blocked(conn, merchant_id: str) -> bool:
+    """An open fraud case blocks instant payouts (standard continues)."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM ops_case WHERE merchant_id = ? AND kind = 'fraud_reject'"
+            " AND cleared_at IS NULL LIMIT 1",
+            (merchant_id,),
+        ).fetchone()
+        is not None
+    )
+
+
 def _is_established(conn, bank_account_id: str) -> bool:
     """ADR-5: an earlier payout to this bank account was paid. ("Never
     disputed" joins this once disputes exist.)"""
@@ -700,6 +763,8 @@ __all__ = [
     "PayoutError",
     "PayoutResponse",
     "add_bank_account",
+    "clear_ops_case",
+    "open_ops_cases",
     "get_payout",
     "request_payout",
     "run_once",

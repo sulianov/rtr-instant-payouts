@@ -48,6 +48,7 @@
     <div class="card"><h2>Payouts by status</h2><canvas id="statusChart" height="160"></canvas></div>
     <div class="card"><h2>Open reconciliation breaks</h2><div id="breaks"></div></div>
   </section>
+  <section class="card"><h2>Open ops cases</h2><div id="cases"></div></section>
   <section class="card"><h2>Recent payouts</h2><div id="recent"></div></section>
 </main>
 <script>
@@ -116,6 +117,12 @@ async function refresh() {
     ["Kind", b => b.kind], ["Rail", b => b.rail], ["Payout", b => (b.payout_id || "—").slice(0, 11)],
     ["Detail", b => b.detail], ["Detected", b => b.detected_at.slice(11, 19)],
   ], s.open_breaks, "None. Every settled payment matches the ledger and payout records.");
+
+  table(document.getElementById("cases"), [
+    ["Case", c => "#" + c.id], ["Kind", c => c.kind], ["Merchant", c => c.merchant_id],
+    ["Payout", c => (c.payout_id || "—").slice(0, 11)], ["Detail", c => c.detail || "—"],
+    ["Opened (UTC)", c => c.opened_at.slice(0, 19).replace("T", " ")],
+  ], s.ops_cases, "None. Nothing is waiting for a human.");
 
   table(document.getElementById("recent"), [
     ["Payout", p => p.id.slice(0, 11) + "…"], ["Merchant", p => p.merchant_id],

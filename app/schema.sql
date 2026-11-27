@@ -160,17 +160,21 @@ CREATE TABLE IF NOT EXISTS outbox (
 );
 CREATE INDEX IF NOT EXISTS outbox_due ON outbox (done_at, due_at);
 
--- Ops cases: signals a human must look at. A work queue: cleared_at is set
--- when ops closes it. Opening one never moves money.
+-- Ops cases: signals a human must look at. A work queue: cleared_at and
+-- cleared_reason are set when ops closes it. Opening one never moves money.
+-- An open `fraud_reject` case blocks instant payouts for its merchant; the
+-- block is derived from the case, so clearing the case lifts it.
 CREATE TABLE IF NOT EXISTS ops_case (
     id           INTEGER PRIMARY KEY,
     kind         TEXT NOT NULL CHECK (kind IN ('payee_no_match_new_account',
-                     'engineering_alert')),
+                     'engineering_alert', 'fraud_reject')),
     merchant_id  TEXT NOT NULL REFERENCES merchant (id),
     payout_id    TEXT REFERENCES payout (id),
     detail       TEXT,
-    opened_at    TEXT NOT NULL,
-    cleared_at   TEXT
+    opened_at       TEXT NOT NULL,
+    cleared_at      TEXT,
+    cleared_reason  TEXT,
+    CHECK ((cleared_at IS NULL) = (cleared_reason IS NULL))
 );
 
 -- Reconciliation breaks: anything the three-way match (payout records ↔

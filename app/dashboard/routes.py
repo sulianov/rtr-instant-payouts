@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 
 from app.ledger import ledger
+from app.payouts import service
 from app.recon.match import open_breaks
 from app.world import World
 
@@ -39,9 +40,8 @@ def summary(world: World) -> dict:
             " GROUP BY reason_code"
         ),
         "open_breaks": open_breaks(conn),
-        "open_ops_cases": conn.execute(
-            "SELECT count(*) FROM ops_case WHERE cleared_at IS NULL"
-        ).fetchone()[0],
+        "open_ops_cases": len(cases := service.open_ops_cases(conn)),
+        "ops_cases": cases,
         "recent_payouts": [dict(row) for row in recent],
         "paid_out_cents": ledger.balance(conn, None, "rtr_settlement"),
         "paid_out_eft_cents": ledger.balance(conn, None, "eft_settlement"),

@@ -91,6 +91,7 @@ def test_instant_payout_end_to_end(api, conn, clock, rtr):
     assert [(c["layer"], c["check_name"], c["outcome"]) for c in checks] == [
         ("platform", "bank_account_on_file", "pass"),
         ("receiver", "confirmation_of_payee", "pass"),
+        ("platform", "instant_not_blocked", "pass"),
         ("platform", "within_instant_eligible", "pass"),
         ("rail", "credit_transfer", "pass"),
     ]
