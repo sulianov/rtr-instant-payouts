@@ -9,7 +9,7 @@ A sandbox of instant merchant payouts over a mock Canadian Real-Time Rail (RTR),
 ## Working agreement
 
 - Viacheslav builds with AI assistance and reviews the output. Before a big change, explain the design choice in plain words.
-- Code stays local: no GitHub repo and no remote for now. Ask before any `git commit` or `git push`, and never create a GitHub repo or push to one without his OK.
+- The repo is going public on GitHub. Ask before any `git commit` or `git push`, and never create a GitHub repo, add a remote or push without his OK. Commits use his GitHub noreply address, never a personal email.
 - Ask before every `fly deploy`, since deploying publishes to a public URL.
 - Build a thin end-to-end path first (one instant payout through every component), then deepen one component per session. Keep sessions small, with tests passing before moving on.
 - Don't build past an open question in SCOPE.md §12. Ask instead.
