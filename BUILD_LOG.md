@@ -15,6 +15,37 @@ How this project was built with AI: what each tool did, where it was right, and 
 
 ---
 
+### 2026-11-27 — Gap analysis and the program pack
+
+- **Tool:** Claude Code (desktop and Remote Control)
+- **Built:**
+  - A gap analysis against SCOPE's MVP list and definition of done.
+  - The program pack, drafted. Every fact comes from SCOPE's public sources, and the exec update's numbers are marked illustrative.
+    - `01-prfaq.md`: the press release, and FAQs for merchants, internal teams and execs
+    - `02-program-plan.md`: goals, metrics, phases with gates, the critical path, RACI and cadence
+    - ADR-1 (RTR access) and ADR-4 (fallback) in `03-adrs.md`
+    - `04-risk-register.md`: 11 risks, each with an owner and an early-warning trigger
+    - `05-exec-update-week6.md`: one page, with the holdback decision
+  - Added after review:
+    - ADR-2: the 2 bps loss guardrail and a pre-agreed breach response (early warning, diagnose, five levers from blocking one merchant to a kill switch, each with an owner)
+    - ADR-1: the sponsor's payment system as a component in the path, with the build scope and risks it adds; new risk R11
+    - Program plan: an ops-touches metric next to support contacts; sponsor certification in the Build phase and gate
+- **Decisions (SCOPE §12 item 10):**
+  - ADR-1: a sponsor bank first, direct participation reviewed later.
+  - Fee hypothesis: a percentage of the payout.
+  - Holdback: staged by gate, 10% in beta and 5% at GA if losses stay at or under 2 bps.
+- **AI got right:**
+  - The gap analysis found that the previous employers' names are in two tracked files and in git history. That has to be fixed before the repo goes public.
+  - It pointed out that the program pack (half of what the project has to prove) was 1 of 5 docs.
+- **AI got wrong / I corrected:**
+  - I removed the press release's quote: it added no value or clarity.
+  - I asked what happens when losses pass 2 bps; the docs had a guardrail but no response to a breach.
+  - I pointed out that the sponsor's payment system adds build scope and risk; the docs treated it as transparent.
+- **Open:**
+  - Polish pass: `03-adrs.md` is about 6 pages for 5 ADRs.
+  - Repo cleanup and fresh history before GitHub; the README; a fault scenario and `make scenario` for the Loom; the 10,000-run invariant count.
+- **Time:** _fill in_
+
 ### 2026-11-27 — Fraud block
 
 - **Tool:** Claude Code (desktop and Remote Control)

@@ -291,6 +291,11 @@ The note and who to send it to are per target; see `targets/<company>.md`.
      - Confirmation of payee still runs. Only `no_match` declines a standard payout, because a name mismatch is a takeover signal whatever the speed. Warns don't block standard payouts, which is how ADR-5's "take a standard payout" works.
    - **EFT returns are deferred:** an item the receiving bank rejects days after `paid`, for example a closed account. They need a path out of `paid` and a state-machine decision. Open below.
 
+10. **Program pack decisions. Decided Nov 27.**
+   - **ADR-1, RTR access:** launch through a participant bank or connectivity provider, and review direct PSP participation at the Results gate. Card-push is only a contingency if the sponsor slot slips.
+   - **Fee hypothesis:** a percentage of the payout (1% in the PR/FAQ), labelled a hypothesis to validate in beta.
+   - **Holdback trade-off in the exec update:** staged by gate. Beta starts at 10%, and steps down to 5% at GA only if losses stay at or under 2 bps.
+
 **Dependency to track (risk register, ADR-3)**
 - Confirm RTR's duplicate-detection and finality rules (which ID, what time window) with Payments Canada or the participant bank. Until confirmed, design as if neither exists.
 
