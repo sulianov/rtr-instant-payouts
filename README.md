@@ -31,10 +31,14 @@ make demo
 ```
 
 ```bash
+make scenario NAME=lost-answers
+```
+
+```bash
 make dashboard
 ```
 
-`make demo` runs four payouts on a simulated clock: two instant payouts over RTR, an instant request declined by the confirmation-of-payee rules for a new bank account, and a standard payout that waits for the EFT batch cutoff, settles days later and reconciles. `make dashboard` serves the ops dashboard at http://localhost:8000.
+`make demo` runs four payouts on a simulated clock: two instant payouts over RTR, an instant request declined by the confirmation-of-payee rules for a new bank account, and a standard payout that waits for the EFT batch cutoff, settles days later and reconciles. `make scenario NAME=lost-answers` shows the failure cases second by second: an answer lost after the money moved, a payment stuck inside the network, a request that never arrived (paid by EFT once the finality window proves it dead), and a fraud reject that blocks instant for that merchant. `make dashboard` serves the ops dashboard at http://localhost:8000.
 
 ## How it works
 
@@ -81,7 +85,7 @@ Built with Claude Code over short sessions, one component at a time, with tests 
 
 **Built:** the ledger and holdback; the payout API with idempotency; both state machines; platform checks and confirmation of payee; the RTR emulator with fault injection, status inquiry and late settlement; EFT fallback and standard payouts; the fraud block and ops cases; reconciliation; the dashboard; the property tests.
 
-**Not built yet:** refunds, chargebacks and the negative-balance recovery flow; eligibility rules (tenure, caps, cooling-off); ops actions out of `in_review`; EFT returns; the scenario runner and the remaining scenarios; the hosted demo.
+**Not built yet:** refunds, chargebacks and the negative-balance recovery flow; eligibility rules (tenure, caps, cooling-off); ops actions out of `in_review`; EFT returns; the remaining scenarios (peak volume, outage, account-takeover wave, coverage growth, chargebacks) and per-run summaries; the hosted demo.
 
 ## Ground rules
 

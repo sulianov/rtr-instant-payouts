@@ -90,6 +90,7 @@ The project has two halves that tell one story:
 | `ato-wave` | Account takeover: bank account changed, then instant payout attempts |
 | `big-six-joins` | Reachability jumps and the fallback rate drops |
 | `chargeback-after-payout` | Negative balance after an irrevocable payout |
+| `lost-answers` (added Nov 27) | Lost answers, a stuck payment and a lost request on RTR, with the rail not deduplicating; a fraud reject. Scripted faults per account, so the Loom shows the same story every run |
 
 ### 4.2 Proof points (the README headline)
 

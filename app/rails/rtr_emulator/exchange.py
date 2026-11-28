@@ -112,14 +112,23 @@ class Exchange:
 
         if isinstance(message, iso.CreditTransferMsg):
             faults = self.config.faults
-            if self._roll(faults.lost_request_rate):
+            # A scripted fault on the account replaces the random roll, so
+            # accounts without one see exactly the same random sequence.
+            fault = self._account_fault(message)
+            if fault == "lost_request" or (fault is None and self._roll(faults.lost_request_rate)):
                 return None  # never arrived: nothing settles
-            if self._roll(faults.late_settlement_rate):
+            if fault == "late_settlement" or (
+                fault is None and self._roll(faults.late_settlement_rate)
+            ):
                 due = self._clock.now() + timedelta(seconds=faults.late_settlement_delay_s)
                 self._stuck.append((due, message))
                 return None  # arrived, stuck inside the network: settles later
             answer = self._credit_transfer(message)
-            if answer.status == iso.ACSC and self._roll(self.config.faults.lost_response_rate):
+            lost = answer.status == iso.ACSC and (
+                fault == "lost_response"
+                or (fault is None and self._roll(faults.lost_response_rate))
+            )
+            if lost:
                 return None  # settled, but the answer was lost
             return iso.build(answer)
         if isinstance(message, iso.StatusRequestMsg):
@@ -162,6 +171,10 @@ class Exchange:
         )
         self._answers[e2e] = answer
         return answer
+
+    def _account_fault(self, message: iso.CreditTransferMsg) -> str | None:
+        account = self._accounts.get((message.creditor_institution_id, message.creditor_account))
+        return account.fault if account else None
 
     def _reject_reason(self, message: iso.CreditTransferMsg) -> str | None:
         if not self.is_reachable(message.creditor_institution_id):

@@ -29,6 +29,10 @@ class Account:
     holder_name: str
     status: Literal["open", "closed", "blocked"] = "open"
     fraud: bool = False  # the central fraud score flags payments to it
+    # A scripted fault on every pacs.008 to this account, so a scenario can
+    # tell one story step by step (the rates in `Faults` are random). Same
+    # meanings as the rates: lost_request, lost_response, late_settlement.
+    fault: Literal["lost_request", "lost_response", "late_settlement"] | None = None
 
 
 @dataclass(frozen=True)
@@ -91,14 +95,16 @@ class EmulatorConfig:
             raise ValueError("payee_matching.close_match_ratio must be in (0, 1]")
         if self.finality_window_s is not None and self.finality_window_s <= 0:
             raise ValueError("finality_window_s must be positive or null")
+        for account in self.accounts:
+            if account.fault not in (None, "lost_request", "lost_response", "late_settlement"):
+                raise ValueError(f"accounts: unknown fault {account.fault!r}")
         delay = self.faults.late_settlement_delay_s
         if delay < 0:
             raise ValueError("faults.late_settlement_delay_s can't be negative")
-        if (
-            self.faults.late_settlement_rate > 0
-            and self.finality_window_s is not None
-            and delay >= self.finality_window_s
-        ):
+        late_used = self.faults.late_settlement_rate > 0 or any(
+            a.fault == "late_settlement" for a in self.accounts
+        )
+        if late_used and self.finality_window_s is not None and delay >= self.finality_window_s:
             raise ValueError(
                 "faults.late_settlement_delay_s must be shorter than finality_window_s:"
                 " nothing settles past the finality window"

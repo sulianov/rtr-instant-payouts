@@ -1,9 +1,13 @@
+import pytest
 from fastapi.testclient import TestClient
 
+from app.clock import SimClock
 from app.dashboard.routes import add_dashboard
-from app.demo import run_demo
+from app.demo import DEMO_START, _scenario_path, run_demo
 from app.main import create_app
-from app.world import build_world
+from app.payouts import service
+from app.rails.rtr_emulator import iso20022 as iso
+from app.world import SCENARIOS, build_world
 
 
 def statuses(world, payout_ids):
@@ -48,3 +52,34 @@ def test_dashboard_page_and_summary(clock):
     # A second run uses new keys, so it creates new payouts rather than replaying.
     client.post("/api/demo/run")
     assert sum(client.get("/api/summary").json()["payouts_by_status"].values()) == 8
+
+
+def test_lost_answers_scenario_pays_once_and_never_resends():
+    world = build_world(SimClock(DEMO_START), SCENARIOS / "lost-answers.yaml")
+    lines = []
+    payout_ids = run_demo(world, out=lines.append)
+    # m1: answer lost, the inquiry finds it settled. m2: stuck, "not found"
+    # inside the window, then settled. m3: lost, dead once the window closed,
+    # paid by EFT. m4: fraud reject, released; its retry is declined.
+    assert statuses(world, payout_ids) == [
+        "reconciled", "reconciled", "reconciled", "released", "declined",
+    ]  # fmt: skip
+    assert len(world.exchange.settlements) == 2  # m1 and m2, once each
+    assert len(world.eft_bank.settlements) == 1  # m3
+    sends = [
+        message.end_to_end_id
+        for message in map(iso.parse, world.exchange.received)
+        if isinstance(message, iso.CreditTransferMsg)
+    ]
+    assert len(sends) == len(set(sends)) == 4  # one pacs.008 each, never resent
+    assert [c["kind"] for c in service.open_ops_cases(world.conn)] == ["fraud_reject"]
+    assert "       +30s  rtr  status inquiry: found, it settled" in lines
+    assert "     +5m00s  rtr  finality window closed: the attempt is dead" in lines
+    assert "    every ledger transaction sums to zero: yes" in lines
+
+
+def test_scenarios_are_found_by_name_or_path():
+    assert _scenario_path("lost-answers") == SCENARIOS / "lost-answers.yaml"
+    assert _scenario_path(str(SCENARIOS / "happy-path.yaml")).name == "happy-path.yaml"
+    with pytest.raises(SystemExit, match="Known scenarios: happy-path, lost-answers"):
+        _scenario_path("no-such-scenario")

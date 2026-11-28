@@ -15,6 +15,21 @@ How this project was built with AI: what each tool did, where it was right, and 
 
 ---
 
+### 2026-11-27 — Repo cleanup, README, lost-answers scenario
+
+- **Tool:** Claude Code (desktop and Remote Control)
+- **Built:**
+  - Repo cleanup before going public: employer names reworded in the two tracked files, and git history rewritten with `git filter-repo` so no past version names them; every commit moved to a GitHub noreply address. A backup bundle of the old history stays outside the repo.
+  - README: the problem, proof points, quick start, design, the program pack and an honest status list.
+  - `make scenario NAME=<name>` and `scenarios/lost-answers.yaml`: a lost answer, a stuck payment and a lost request on RTR with dedup off, plus a fraud reject. The demo prints a timeline of status inquiries for each timeout.
+  - Scripted faults per account in the emulator (`fault: lost_request | lost_response | late_settlement`), so a scenario tells the same story on every run. Accounts without one keep the same random sequence as before.
+- **AI got right:**
+  - A trial rewrite on a scratch clone before touching the real history.
+  - The README claims 200 property-test runs, the number that actually runs, not SCOPE's 10,000.
+- **AI got wrong / I corrected:**
+- **Open:** the 10,000-run property-test profile; the GitHub push; the Loom; an unknown-window variant of `lost-answers` that ends in `in_review`.
+- **Time:** _fill in_
+
 ### 2026-11-27 — Gap analysis and the program pack
 
 - **Tool:** Claude Code (desktop and Remote Control)

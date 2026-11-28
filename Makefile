@@ -14,7 +14,8 @@ demo:
 	uv run python -m app.demo
 
 scenario:
-	@echo "scenario NAME=$(NAME): not built yet"
+	@test -n "$(NAME)" || (echo "usage: make scenario NAME=<name>, e.g. NAME=lost-answers"; exit 1)
+	uv run python -m app.demo $(NAME)
 
 dashboard:
 	uv run uvicorn --factory app.server:build_app --port 8000

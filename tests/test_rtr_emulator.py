@@ -301,6 +301,20 @@ def test_late_settlement_must_fit_inside_the_finality_window():
         )
 
 
+def test_a_scripted_late_settlement_must_also_fit_inside_the_window():
+    with pytest.raises(ValueError, match="shorter than finality_window_s"):
+        EmulatorConfig(
+            finality_window_s=60,
+            accounts=(Account("901", "1", "Maple Candle Co", fault="late_settlement"),),
+            faults=Faults(late_settlement_delay_s=60),
+        )
+
+
+def test_an_unknown_scripted_fault_is_an_error():
+    with pytest.raises(ValueError, match="unknown fault"):
+        EmulatorConfig(accounts=(Account("901", "1", "Maple Candle Co", fault="lost_reqest"),))
+
+
 # --- Through the orchestrator: one instant payout on the emulated rail -------
 
 

@@ -1,0 +1,67 @@
+# Lost answers on an irrevocable rail (ADR-3), plus a fraud reject (ADR-4).
+# Each merchant's bank account has one scripted fault, so the story is the
+# same on every run. Institutions and accounts are fictional; IDs in the 9xx
+# range are not real Canadian institution numbers.
+name: lost-answers
+description: Lost answers and a stuck payment on RTR, with the rail not deduplicating; one fraud reject.
+
+emulator:
+  dedupe_e2e: false          # a blind resend would really pay twice
+  finality_window_s: 300     # known here (a placeholder): after 5 minutes, "not found" is proof
+  seed: 1
+
+  institutions:
+    - {id: "901", name: "Launch participant 1"}
+    - {id: "902", name: "Launch participant 2"}
+    - {id: "903", name: "Launch participant 3"}
+    - {id: "904", name: "Launch participant 4"}
+
+  accounts:
+    # Settles, but the pacs.002 never comes back.
+    - {institution_id: "901", number: "1000001", holder_name: "Maple Candle Co", fault: lost_response}
+    # Arrives, sits inside the network, settles after late_settlement_delay_s.
+    - {institution_id: "902", number: "1000002", holder_name: "North Shore Bikes Inc", fault: late_settlement}
+    # Never arrives: nothing settles.
+    - {institution_id: "903", number: "1000003", holder_name: "Harbour Fish Market", fault: lost_request}
+    # The central fraud score flags payments to it.
+    - {institution_id: "904", number: "1000004", holder_name: "Quick Cash Goods", fraud: true}
+
+  faults:
+    late_settlement_delay_s: 200   # inside the 300 s window, as it must be
+
+eft:
+  settle_min_business_days: 1
+  settle_max_business_days: 3
+  seed: 1
+  calendar:
+    cutoff_utc: "21:00"  # placeholder, about 4 pm Eastern
+
+merchants:
+  - id: m1
+    name: Maple Candle Co
+    bank_account: {institution_id: "901", number: "1000001", holder_name: "Maple Candle Co"}
+    sales_cents: 100000
+  - id: m2
+    name: North Shore Bikes
+    bank_account: {institution_id: "902", number: "1000002", holder_name: "North Shore Bikes Inc"}
+    sales_cents: 100000
+  - id: m3
+    name: Harbour Fish Market
+    bank_account: {institution_id: "903", number: "1000003", holder_name: "Harbour Fish Market"}
+    sales_cents: 100000
+  - id: m4
+    name: Quick Cash Goods
+    bank_account: {institution_id: "904", number: "1000004", holder_name: "Quick Cash Goods"}
+    sales_cents: 100000
+
+demo_payouts:
+  # Answer lost: the first inquiry finds it settled. Paid once, never resent.
+  - {merchant_id: m1, amount_cents: 20000}
+  # Stuck: "not found" while the window is open means wait, then it settles.
+  - {merchant_id: m2, amount_cents: 20000}
+  # Lost: "not found" once the window has closed is proof. Pay by EFT instead.
+  - {merchant_id: m3, amount_cents: 20000}
+  # Fraud reject: funds released, an ops case opens, instant is blocked.
+  - {merchant_id: m4, amount_cents: 20000}
+  # The same merchant tries again: declined until ops clears the case.
+  - {merchant_id: m4, amount_cents: 5000}
