@@ -15,6 +15,21 @@ How this project was built with AI: what each tool did, where it was right, and 
 
 ---
 
+### 2026-11-28 — Hosted demo, README cuts, public-repo cleanup
+
+- **Tool:** Claude Code (desktop and Remote Control)
+- **Built:**
+  - Hosted demo on Fly.io: https://rtr-instant-payouts.fly.dev. The dashboard runs any scenario in the repo on a fresh simulated world and shows its step-by-step story; the live view and the payout API (`/docs`) run on the real clock.
+  - Guardrails for a public app with no auth: only repo scenarios run, one at a time; POSTs limited per client IP; `/healthz`; one machine that stops when idle, so every start is clean and idle time is free.
+  - README: "Deliberate v1 cuts", each with its reason. Per-target notes (interview, Loom, outreach) moved out of SCOPE into `targets/`. The Pi claim dropped.
+- **AI got right:**
+  - Recommending a simulated clock for the hosted scenarios: on the real clock, a reviewer would wait 5 minutes for a timeout to resolve.
+- **AI got wrong / I corrected:**
+  - I asked for the README's "Not built yet" list to become deliberate cuts with reasons.
+  - I caught that the project claimed a component built in Pi, which never happened.
+- **Notes:** the first deploy's IP step failed on Fly's side; a shared IPv4 and an IPv6 were allocated by hand. The page overflowed on phones; fixed with scrolling cards.
+- **Time:** _fill in_
+
 ### 2026-11-27 — Repo cleanup, README, lost-answers scenario
 
 - **Tool:** Claude Code (desktop and Remote Control)

@@ -2,6 +2,8 @@
 
 A working sandbox of instant merchant payouts over a mock Canadian Real-Time Rail (RTR), plus the program pack for taking it from pilot to GA. Portfolio project by Viacheslav Ulianov, built with AI assistance and reviewed line by line.
 
+**Live demo: [rtr-instant-payouts.fly.dev](https://rtr-instant-payouts.fly.dev)**. Click **Run lost-answers** to watch the platform handle lost answers without ever resending. The first visit after a quiet spell takes a few seconds to wake the server.
+
 **The problem.** RTR went live on November 9, 2026: 24/7, irrevocable, ISO 20022. Merchants on commerce platforms still commonly wait for a multi-day pay period, with nothing paid on weekends or holidays, and then another 1–3 business days at the bank. Instant payouts fix that, but irrevocable money creates new ways to lose it: a timeout that tempts a resend, a chargeback after the money has left, a hijacked bank account.
 
 **This repo shows two things:**

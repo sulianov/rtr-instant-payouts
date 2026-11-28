@@ -19,6 +19,9 @@
   main { padding: 20px 24px; display: grid; gap: 16px; max-width: 1200px; }
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
   .tile, .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+  main > *, .row > * { min-width: 0; }  /* let wide tables scroll inside their card on phones */
+  .card { overflow-x: auto; }
+  @media (max-width: 600px) { header { flex-direction: column; align-items: flex-start; gap: 6px; } main { padding: 12px; } }
   .tile .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .tile .k { color: var(--muted); font-size: 12px; }
   .ok { color: var(--ok); } .bad { color: var(--bad); }
