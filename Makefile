@@ -1,10 +1,14 @@
-.PHONY: setup test lint demo scenario dashboard deploy
+.PHONY: setup test soak lint demo scenario dashboard deploy
 
 setup:
 	uv sync
 
 test:
 	uv run pytest -q
+
+# The headline: 10,000 random runs of the invariant test. Takes minutes.
+soak:
+	HYPOTHESIS_PROFILE=soak uv run pytest -q tests/test_invariants.py --hypothesis-show-statistics
 
 lint:
 	uv run ruff check .

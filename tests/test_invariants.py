@@ -112,7 +112,9 @@ def _late_settlement(window_s):
     }
 
 
-@settings(max_examples=200, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+# The number of runs comes from the Hypothesis profile (tests/conftest.py):
+# 200 in `make test`, 10,000 in `make soak`.
+@settings(deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @example(_late_settlement(3_600))
 @example(_late_settlement(None))
 @given(run)

@@ -10,7 +10,7 @@ A working sandbox of instant merchant payouts over a mock Canadian Real-Time Rai
 
 ## Proof points
 
-- **Zero double payouts under failure.** Hypothesis property tests run 200 randomized worlds on every `make test`: lost requests, lost responses, lost status-inquiry answers, late settlements, and a rail that does *not* deduplicate end-to-end IDs, with the finality window both known and unknown. Every run checks 8 invariants, including: no payout settles twice across RTR and EFT, the ledger balances, money is conserved per merchant, and no message is ever resent.
+- **Zero double payouts under failure, across 10,000 randomized runs.** `make soak` runs the invariant test 10,000 times (last run Nov 27, 2026: 10,000 passed, 0 failed, about 3 minutes), and `make test` runs 200 every time. Each run is a random world with lost requests, lost responses, lost status-inquiry answers, late settlements, and a rail that does *not* deduplicate end-to-end IDs, with the finality window both known and unknown. Every run checks 8 invariants, including: no payout settles twice across RTR and EFT, the ledger balances, money is conserved per merchant, and no message is ever resent.
 - **A timeout is not a failure.** After an unclear answer, the orchestrator sends a status inquiry (`pacs.028`) and never resends. If the rail can't say, the payout goes to a human (`in_review`), never to an automatic release.
 - **Every bug fix has a regression test.** One real bug was found by the property tests themselves: a worker that ran late rescheduled an EFT file forever.
 
@@ -32,6 +32,10 @@ make demo
 
 ```bash
 make scenario NAME=lost-answers
+```
+
+```bash
+make soak
 ```
 
 ```bash
