@@ -25,5 +25,6 @@ dashboard:
 	uv run uvicorn --factory app.server:build_app --port 8000
 
 # Deploying publishes to a public URL: only run after explicit OK.
+# One machine: the rate limit and the one-run-at-a-time lock live in memory.
 deploy:
-	@echo "deploy: not set up yet. Ask before every fly deploy."
+	fly deploy --ha=false

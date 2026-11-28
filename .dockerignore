@@ -1,0 +1,14 @@
+# Only app/, scenarios/ and the lock files go into the image.
+.git
+.venv
+.claude
+.hypothesis
+.pytest_cache
+__pycache__
+*.pyc
+.env
+data/
+targets/
+tests/
+program/
+*.md

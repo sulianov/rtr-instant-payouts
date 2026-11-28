@@ -1,20 +1,32 @@
 """Ops dashboard: one HTML page plus the JSON it reads.
 
-Read-only except the demo button. The numbers come straight from the tables
-(payout, rail_attempt, check_result, recon_break, ledger), never from a cache.
+Two views. "Live" reads the running sandbox on the real clock (the one the
+payout API at /docs writes to). A scenario run builds a fresh world from a
+file in `scenarios/` on a simulated clock, plays the whole story (minutes of
+status inquiries, days of EFT settlement) and returns its summary and printed
+story, the same output as `make scenario`. Nothing is stored between runs, so
+each visitor sees their own run.
+
+The numbers come straight from the tables (payout, rail_attempt,
+check_result, recon_break, ledger), never from a cache.
 """
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
-from fastapi import FastAPI
+import yaml
+from fastapi import FastAPI, HTTPException
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse
 
+from app.clock import SimClock
+from app.demo import DEMO_START, run_demo
 from app.ledger import ledger
 from app.payouts import service
 from app.recon.match import open_breaks
-from app.world import World
+from app.world import SCENARIOS, World, build_world
 
 PAGE = Path(__file__).with_name("index.html")
 
@@ -55,8 +67,27 @@ def summary(world: World) -> dict:
     }
 
 
-def add_dashboard(app: FastAPI, world: World, run_demo) -> None:
-    runs = {"count": 0}
+def scenarios() -> list[dict]:
+    """Only the scenario files in the repo can run: their size is fixed."""
+    found = []
+    for path in sorted(SCENARIOS.glob("*.yaml")):
+        document = yaml.safe_load(path.read_text()) or {}
+        found.append({"name": path.stem, "description": document.get("description", "")})
+    return found
+
+
+def run_scenario(name: str) -> dict:
+    """A fresh world on a simulated clock, played to the end. Runs in one
+    thread from start to finish, so its SQLite connection never changes thread."""
+    path = SCENARIOS / f"{name}.yaml"
+    world = build_world(SimClock(DEMO_START), path)
+    story = [f"Scenario: {world.scenario.get('name')} — {world.scenario.get('description', '')}"]
+    run_demo(world, out=story.append, run_id=f"scenario-{name}")
+    return {"scenario": name, "story": story, "summary": summary(world)}
+
+
+def add_dashboard(app: FastAPI, world: World) -> None:
+    one_run_at_a_time = asyncio.Lock()
 
     @app.get("/", response_class=HTMLResponse)
     async def page():
@@ -66,9 +97,15 @@ def add_dashboard(app: FastAPI, world: World, run_demo) -> None:
     async def api_summary():
         return summary(world)
 
-    @app.post("/api/demo/run")
-    async def api_demo_run():
-        # Thin path: no cap or rate limit yet; both arrive before the first deploy.
-        runs["count"] += 1
-        payout_ids = run_demo(world, out=lambda *_: None, run_id=f"button-{runs['count']}")
-        return {"payouts": payout_ids}
+    @app.get("/api/scenarios")
+    async def api_scenarios():
+        return scenarios()
+
+    @app.post("/api/scenarios/{name}/run")
+    async def api_run_scenario(name: str):
+        if name not in {s["name"] for s in scenarios()}:
+            raise HTTPException(404, f"No scenario named {name!r}")
+        if one_run_at_a_time.locked():
+            raise HTTPException(429, "Another scenario is running. Try again in a moment.")
+        async with one_run_at_a_time:
+            return await run_in_threadpool(run_scenario, name)

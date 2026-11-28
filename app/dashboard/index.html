@@ -31,7 +31,14 @@
   .empty { color: var(--muted); padding: 8px 0; }
   button { font: inherit; padding: 8px 14px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
+  button.secondary { background: var(--card); color: var(--accent); }
   code { font-size: 12px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+  .view { font-size: 13px; color: var(--muted); }
+  .view b { color: var(--ink); }
+  pre { margin: 0; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; max-height: 560px; overflow: auto; }
+  .error { color: var(--bad); font-size: 13px; }
+  a { color: var(--accent); }
 </style>
 </head>
 <body>
@@ -40,10 +47,20 @@
     <h1>Instant payouts sandbox</h1>
     <div class="sub">Mock real-time rail · simulated data · no real money · <span id="now"></span></div>
   </div>
-  <button id="run">Run demo payouts</button>
+  <a href="https://github.com/sulianov/rtr-instant-payouts">Code and program pack on GitHub</a>
 </header>
 <main>
+  <section class="card">
+    <h2>Run a scenario</h2>
+    <div>Each run builds a fresh sandbox on a simulated clock and plays the whole story: minutes of status inquiries and days of EFT settlement happen in one click. <b>lost-answers</b> is the interesting one: lost answers on a rail that doesn't deduplicate, and the platform never resends.</div>
+    <div class="controls" id="controls">
+      <button class="secondary" id="live">Live sandbox</button>
+    </div>
+    <div class="error" id="error"></div>
+  </section>
+  <div class="view" id="view"></div>
   <section class="tiles" id="tiles"></section>
+  <section class="card" id="storyCard" hidden><h2>What happened, step by step</h2><pre id="story"></pre></section>
   <section class="row">
     <div class="card"><h2>Payouts by status</h2><canvas id="statusChart" height="160"></canvas></div>
     <div class="card"><h2>Open reconciliation breaks</h2><div id="breaks"></div></div>
@@ -76,8 +93,7 @@ function table(target, columns, rows, empty) {
   target.append(t);
 }
 
-async function refresh() {
-  const s = await (await fetch("/api/summary")).json();
+function render(s) {
   document.getElementById("now").textContent = "as of " + s.now.slice(0, 19).replace("T", " ") + " UTC";
 
   const byStatus = s.payouts_by_status;
@@ -131,12 +147,55 @@ async function refresh() {
   ], s.recent_payouts, "No payouts yet.");
 }
 
-document.getElementById("run").addEventListener("click", async e => {
-  e.target.disabled = true;
-  try { await fetch("/api/demo/run", { method: "POST" }); await refresh(); }
-  finally { e.target.disabled = false; }
-});
-refresh();
+const view = document.getElementById("view"), error = document.getElementById("error");
+
+function setView(parts, story) {
+  view.replaceChildren(...parts.map(([text, bold, href]) => {
+    if (!href) return el(bold ? "b" : "span", text);
+    const link = el("a", text);
+    link.href = href;
+    return link;
+  }));
+  document.getElementById("storyCard").hidden = !story;
+  document.getElementById("story").textContent = story ? story.join("\n") : "";
+}
+
+async function showLive() {
+  error.textContent = "";
+  render(await (await fetch("/api/summary")).json());
+  setView([["Showing: ", false], ["live sandbox", true],
+           [" on the real clock, seeded with 4 payouts at startup. Try the payout API at ", false],
+           ["/docs", false, "/docs"], [".", false]]);
+}
+
+async function runScenario(name, button) {
+  error.textContent = "";
+  document.querySelectorAll("#controls button").forEach(b => b.disabled = true);
+  try {
+    const response = await fetch(`/api/scenarios/${encodeURIComponent(name)}/run`, { method: "POST" });
+    const body = await response.json();
+    if (!response.ok) { error.textContent = body.detail || "The run failed."; return; }
+    render(body.summary);
+    setView([["Showing: scenario ", false], [name, true],
+             [", a fresh run on a simulated clock.", false]], body.story);
+  } finally {
+    document.querySelectorAll("#controls button").forEach(b => b.disabled = false);
+  }
+}
+
+async function start() {
+  const list = await (await fetch("/api/scenarios")).json();
+  const controls = document.getElementById("controls");
+  list.forEach(({ name, description }) => {
+    const button = el("button", "Run " + name);
+    button.title = description;
+    button.addEventListener("click", () => runScenario(name, button));
+    controls.append(button);
+  });
+  document.getElementById("live").addEventListener("click", showLive);
+  await showLive();
+}
+start();
 </script>
 </body>
 </html>

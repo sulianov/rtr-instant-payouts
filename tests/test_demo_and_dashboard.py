@@ -31,14 +31,14 @@ def test_demo_runs_payouts_through_every_component(clock):
     assert "    every ledger transaction sums to zero: yes" in lines
 
 
-def test_dashboard_page_and_summary(clock):
+def test_dashboard_page_and_live_summary(clock):
     world = build_world(clock)
+    run_demo(world, out=lambda *_: None)
     app = create_app(world.conn, world.clock, world.rails, world.holdback)
-    add_dashboard(app, world, run_demo)
+    add_dashboard(app, world)
     client = TestClient(app)
 
     assert "Instant payouts sandbox" in client.get("/").text
-    assert client.post("/api/demo/run").status_code == 200
     summary = client.get("/api/summary").json()
     assert summary["payouts_by_status"] == {"reconciled": 3, "declined": 1}
     assert summary["open_ops_cases"] == 0
@@ -49,9 +49,29 @@ def test_dashboard_page_and_summary(clock):
     assert summary["open_breaks"] == []
     assert (summary["rtr_reachable"], summary["rtr_participants"]) == (8, 14)
 
-    # A second run uses new keys, so it creates new payouts rather than replaying.
-    client.post("/api/demo/run")
-    assert sum(client.get("/api/summary").json()["payouts_by_status"].values()) == 8
+
+def test_dashboard_runs_a_scenario_on_a_fresh_simulated_world(clock):
+    world = build_world(clock)
+    app = create_app(world.conn, world.clock, world.rails, world.holdback)
+    add_dashboard(app, world)
+    client = TestClient(app)
+
+    names = [s["name"] for s in client.get("/api/scenarios").json()]
+    assert names == ["happy-path", "lost-answers"]
+
+    body = client.post("/api/scenarios/lost-answers/run").json()
+    assert body["summary"]["payouts_by_status"] == {
+        "reconciled": 3, "released": 1, "declined": 1,
+    }  # fmt: skip
+    assert body["summary"]["instant_fell_back_to_eft"] == 1
+    assert body["summary"]["open_ops_cases"] == 1
+    assert body["summary"]["ledger_balanced"] is True
+    assert "       +30s  rtr  status inquiry: found, it settled" in body["story"]
+    # The run is its own world: the live sandbox is untouched.
+    assert client.get("/api/summary").json()["payouts_by_status"] == {}
+
+    assert client.post("/api/scenarios/no-such/run").status_code == 404
+    assert client.post("/api/scenarios/..%2Fhappy-path/run").status_code == 404
 
 
 def test_lost_answers_scenario_pays_once_and_never_resends():
