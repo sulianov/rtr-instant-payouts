@@ -6,7 +6,7 @@ How this project was built with AI: what each tool did, where it was right, and 
 
 ```
 ### YYYY-MM-DD — <session title>
-- Tool: Claude Code / Pi / Cursor / Claude chat
+- Tool: Claude Code / Claude chat
 - Built:
 - AI got right:
 - AI got wrong / I corrected:

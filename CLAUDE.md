@@ -1,6 +1,6 @@
 # CLAUDE.md — rtr-instant-payouts
 
-Brief for coding agents (Claude Code, Pi). Read SCOPE.md before starting any work. It is the source of truth for what's in and out of scope.
+Brief for coding agents (Claude Code). Read SCOPE.md before starting any work. It is the source of truth for what's in and out of scope.
 
 ## What this is
 

@@ -45,7 +45,7 @@ The project has two halves that tell one story:
 | Negotiating interdependent priorities | Architecture decision records (ADRs) that show what each team wants, and a real trade-off in the exec update |
 | Clear writing for every level | PR/FAQ, one-page exec update, 3-minute Loom |
 | Program tools and cadences | Phase gates, risk register, decision log, weekly review format |
-| Deep use of AI tools | CLAUDE.md, BUILD_LOG.md, one component built in Pi, AI-drafted weekly update (stretch) |
+| Deep use of AI tools | CLAUDE.md, BUILD_LOG.md (every session, including where the AI was wrong), AI-drafted weekly update (stretch) |
 
 ## 4. Half A — the working system
 
@@ -110,7 +110,7 @@ This is where the QA background shows: the headline is the invariant and chaos t
   - The same app as local, with seeded merchants and payouts and a button to run each scenario.
   - SQLite is reseeded every time the app starts, so the demo always resets to a clean state.
   - Scenario runs are capped and rate-limited, so the public link can't be abused. No real data, no secrets.
-- Build mainly with Claude Code. Build one component in Pi (the scenario runner is a good fit) and write up the comparison in the build log.
+- Build with Claude Code, and record each session in the build log.
 
 ### 4.4 Out of scope
 
@@ -166,7 +166,7 @@ ADR-2 and ADR-3 shape the code, so they are written first as one-paragraph draft
 
 ### 5.3 The risks that make this Sr. Staff work
 
-Lead with these in interviews:
+The program is built around these six risks:
 1. **Irrevocable money vs. late refunds and chargebacks.** Once an RTR payout lands, it can't be recalled. A refund or chargeback that arrives later leaves a negative balance that has to be collected some other way. Instant payouts turn that into credit exposure, so the program needs holdbacks, tenure rules and caps.
 2. **Account takeover.** An attacker changes the payout bank account and then requests an instant payout. Controls: a cooling-off period, confirmation of payee, and step-up authentication.
 3. **24/7 money, business-hours teams.** Treasury has to fund weekend and holiday payouts. Finance and Support need weekend coverage for reconciliation and incidents.
@@ -183,7 +183,7 @@ Thin end-to-end path first, then depth. By Friday one instant payout runs throug
 | Tue, Nov 24 (evening) | Decide the open design questions (§12). Rough drafts of ADR-2 and ADR-3. Repo setup: `uv`, Makefile, pytest, simulated clock | Decisions logged; `make test` runs |
 | Wed–Fri, Nov 25–27 (evenings) | Thin end-to-end path: minimal ledger → orchestrator → RTR emulator (happy path) → reconciliation match → bare dashboard page | `make demo` runs one instant payout end to end; first invariant test |
 | Sat–Sun, Nov 28–29 | Depth: full ledger entry types and Hypothesis invariants; full state machine, idempotency and eligibility; emulator fault injection | 10,000-run invariant test passing |
-| Mon–Fri, Nov 30–Dec 4 (evenings) | First Fly.io deploy early in the week (with OK). Reconciliation breaks and auto-resolution, dashboard charts, scenario runner (Pi), README | Live demo link, all 6 scenarios, screenshots and proof points |
+| Mon–Fri, Nov 30–Dec 4 (evenings) | First Fly.io deploy early in the week (with OK). Reconciliation breaks and auto-resolution, dashboard charts, scenario runner, README | Live demo link, all 6 scenarios, screenshots and proof points |
 | Sat–Sun, Dec 5–6 | Program pack: polish ADR-2 and ADR-3, write the rest | `program/` complete |
 | Mon–Fri, Dec 7–11 | 3-minute Loom, outreach, submit | Application in by Fri, Dec 11 |
 
@@ -200,18 +200,13 @@ Outreach waits until the week of Dec 7. By then BFCM (Nov 27–30), the busiest 
 - [ ] Loom: 3 minutes or less
 - [ ] BUILD_LOG.md shows how AI was used, including where it was wrong
 
-## 8. Loom outline (3 minutes)
+## 8. Loom
 
-- **0:00–0:30** The merchant problem, and what changed on Nov 9.
-- **0:30–1:30** Demo: an instant payout lands, a reject falls back to EFT, reconciliation catches a stuck payout, and the BFCM run.
-- **1:30–2:30** The program: phases and gates, the irrevocable-payout vs. chargeback risk, and how the holdback handles it.
-- **2:30–3:00** Why me: bank payments integration at my previous employer (wires and real-time transfer notifications on Kafka), QA roots that turned into chaos testing, TPM across four squads.
-
-The Loom is recorded per target company; see `targets/<company>.md`.
+Recorded per target company. The outline and script live in `targets/`, out of git.
 
 ## 9. Outreach
 
-The note and who to send it to are per target; see `targets/<company>.md`.
+Per target company, in `targets/`, out of git.
 
 ## 10. Ground rules
 
@@ -314,5 +309,4 @@ The note and who to send it to are per target; see `targets/<company>.md`.
 - Wealth Professional, RTR began settling on Nov 9: https://www.wealthprofessional.ca/news/industry-news/payments-canada-launches-national-payment-system-that-settles-in-seconds/393988
 - BetaKit, RTR launches without the Big Six banks: https://betakit.com/?p=412003
 - Advisor.ca, mandatory fraud services: https://www.advisor.ca/news/payments-canada-launches-long-delayed-instant-payments-system/
-- Pi coding agent: https://pi.dev
 - Company-specific sources (payout schedules, merchant forums, financing products, product process) are in `targets/<company>.md`.

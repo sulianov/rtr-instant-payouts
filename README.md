@@ -89,7 +89,15 @@ Built with Claude Code over short sessions, one component at a time, with tests 
 
 **Built:** the ledger and holdback; the payout API with idempotency; both state machines; platform checks and confirmation of payee; the RTR emulator with fault injection, status inquiry and late settlement; EFT fallback and standard payouts; the fraud block and ops cases; reconciliation; the dashboard; the property tests.
 
-**Not built yet:** refunds, chargebacks and the negative-balance recovery flow; eligibility rules (tenure, caps, cooling-off); ops actions out of `in_review`; EFT returns; the remaining scenarios (peak volume, outage, account-takeover wave, coverage growth, chargebacks) and per-run summaries; the hosted demo.
+**Deliberate v1 cuts:**
+
+| Cut | Why |
+|---|---|
+| Refunds, chargebacks and negative-balance recovery | In v1 the instant-only holdback covers the exposure. The recovery order (netting, collections, write-off) is decided in [ADR-2](program/03-adrs.md) and built in the Build phase. |
+| Eligibility rules: tenure, caps, cooling-off | They plug into the check framework that's already built (`check_result`). The values are Risk's call in Proposal, not engineering's. |
+| Ops actions out of `in_review` | The sandbox proves the part that matters: nothing leaves `in_review` automatically. The ops screen is a UI on top of the existing state machine. |
+| EFT returns | EFT is only the fallback rail here. Returns matter once EFT volume is real; it's an open question in [SCOPE §12](SCOPE.md). |
+| Peak, outage, account-takeover and coverage scenarios | `lost-answers` and the 10,000-run soak already cover the failures that can double-pay. The others are load and experience stories for the Release phase. |
 
 ## Ground rules
 
